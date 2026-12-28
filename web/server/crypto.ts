@@ -105,3 +105,40 @@ export async function buildICEServers(
 
   return servers;
 }
+
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(b64);
+  const buf = new ArrayBuffer(bin.length);
+  const out = new Uint8Array(buf);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function deriveAesKey(secret: string): Promise<CryptoKey> {
+  const keyMaterial = await crypto.subtle.digest('SHA-256', encoder.encode('cf-remote-vault-v1:' + secret));
+  return crypto.subtle.importKey('raw', keyMaterial, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+}
+
+export async function encryptVaultJson(obj: unknown, secret: string): Promise<string> {
+  const key = await deriveAesKey(secret);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const plain = encoder.encode(JSON.stringify(obj));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
+  return `v1:${bytesToBase64(iv)}:${bytesToBase64(ct)}`;
+}
+
+export async function decryptVaultJson<T = Record<string, unknown>>(enc: string | null | undefined, secret: string): Promise<T | null> {
+  if (!enc || !enc.startsWith('v1:')) return null;
+  try {
+    const parts = enc.split(':');
+    if (parts.length !== 3) return null;
+    const iv = base64ToBytes(parts[1]);
+    const ct = base64ToBytes(parts[2]);
+    const key = await deriveAesKey(secret);
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct);
+    return JSON.parse(new TextDecoder().decode(plain)) as T;
+  } catch {
+    return null;
+  }
+}

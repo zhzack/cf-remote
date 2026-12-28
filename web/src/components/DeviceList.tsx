@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Monitor,
   Terminal,
@@ -84,6 +84,43 @@ export const DeviceList: React.FC<Props> = ({
   const [editRemark, setEditRemark] = useState('');
   const [editSshPort, setEditSshPort] = useState(22);
   const [copiedId, setCopiedId] = useState('');
+  const [lanProbe, setLanProbe] = useState<Record<string, { ip: string; rtt_ms: number; self?: boolean }>>({});
+
+  // Real-time local LAN verification via loopback agent (http://127.0.0.1:18799/_rc_lan_probe),
+  // which works cleanly from HTTPS pages AND even when Clash/VPN proxies hide the browser's WAN IP.
+  useEffect(() => {
+    const targets: string[] = [];
+    for (const d of devices) {
+      if (!d.online || !d.lan_port) continue;
+      const ips = new Set<string>([...(d.lan_ips || []), ...(d.ip_local ? [d.ip_local] : [])]);
+      for (const ip of ips) {
+        if (
+          ip.startsWith('192.168.') ||
+          ip.startsWith('10.') ||
+          /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)
+        ) {
+          targets.push(`${ip}:${d.lan_port}`);
+        }
+      }
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 1500);
+    fetch(`http://127.0.0.1:18799/_rc_lan_probe?targets=${encodeURIComponent(targets.join(','))}`, {
+      signal: ctrl.signal,
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: any) => {
+        if (data?.ok && data?.reachable) {
+          setLanProbe(data.reachable);
+        }
+      })
+      .catch(() => {})
+      .finally(() => clearTimeout(timer));
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [devices]);
 
   const groups = ['全部', ...Array.from(new Set(devices.map((d) => d.group_name || '默认分组')))];
 
@@ -251,13 +288,23 @@ export const DeviceList: React.FC<Props> = ({
                             }`}
                           />
                           <h3 className="font-semibold text-slate-100 truncate">{d.name}</h3>
-                          {d.online && d.same_lan_hint && (
+                          {d.online && (lanProbe[d.id] || d.same_lan_hint) && (
                             <span
-                              title="检测到与当前浏览器处于同一局域网，自动启用局域网直连加速"
+                              title={
+                                lanProbe[d.id]?.self
+                                  ? '当前浏览器所在本机'
+                                  : lanProbe[d.id]
+                                  ? `局域网实测可达 (${lanProbe[d.id].ip} · ${lanProbe[d.id].rtt_ms}ms)，自动启用局域网直连加速`
+                                  : '检测到与当前浏览器处于同一局域网（同公网段/同内网段），自动启用局域网直连加速'
+                              }
                               className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300 shrink-0"
                             >
                               <Zap className="w-2.5 h-2.5" />
-                              同局域网
+                              {lanProbe[d.id]?.self
+                                ? '本机'
+                                : lanProbe[d.id]
+                                ? `同局域网 ${lanProbe[d.id].rtt_ms}ms`
+                                : '同局域网'}
                             </span>
                           )}
                         </div>

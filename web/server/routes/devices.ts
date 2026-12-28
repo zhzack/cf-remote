@@ -2,7 +2,15 @@ import { Hono } from 'hono';
 import { Env, UserSession, DeviceRow, SysInfoPayload } from '../types';
 import { requireAuth, extractCandidateTokens, DEFAULT_JWT_SECRET } from '../auth';
 import { verify } from 'hono/jwt';
-import { buildICEServers, generatePairCode, randomHex, sha256Hex, signRelayTicket } from '../crypto';
+import {
+  buildICEServers,
+  decryptVaultJson,
+  encryptVaultJson,
+  generatePairCode,
+  randomHex,
+  sha256Hex,
+  signRelayTicket,
+} from '../crypto';
 import { getActiveRelayConfig, getEmergencyDOClientWsUrl, getEmergencyDOWsUrl, slugifyName } from '../relayResolver';
 import { dispatchUserWebhook } from '../webhook';
 
@@ -72,6 +80,43 @@ async function allocateUniqueSlug(db: D1Database, preferred: string): Promise<st
   return 'dev-' + randomHex(3);
 }
 
+function expandIPv6Prefix64(ip: string): string {
+  const clean = ip.trim().toLowerCase().split('%')[0];
+  if (!clean.includes(':')) return '';
+  const halves = clean.split('::');
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length > 1 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = Math.max(0, 8 - left.length - right.length);
+  const full = [...left, ...Array(missing).fill('0'), ...right].slice(0, 8);
+  return full
+    .slice(0, 4)
+    .map((h) => h.padStart(4, '0'))
+    .join(':');
+}
+
+function samePublicNetwork(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const na = a.trim().toLowerCase();
+  const nb = b.trim().toLowerCase();
+  if (na === nb) return true;
+  if (na.includes(':') && nb.includes(':')) {
+    const pa = expandIPv6Prefix64(na);
+    const pb = expandIPv6Prefix64(nb);
+    return Boolean(pa && pb && pa === pb);
+  }
+  return false;
+}
+
+function privateSubnet24(ip: string): string {
+  const m = /^(\d+\.\d+\.\d+)\.\d+$/.exec((ip || '').trim());
+  if (!m) return '';
+  const p = m[1];
+  if (p.startsWith('192.168.') || p.startsWith('10.') || /^172\.(1[6-9]|2\d|3[0-1])\./.test(p)) {
+    return p;
+  }
+  return '';
+}
+
 // 1. List user devices merged with live online status + dedicated r-<slug> domain + LAN hint
 devicesRouter.get('/', requireAuth, async (c) => {
   const user = c.get('user');
@@ -89,6 +134,30 @@ devicesRouter.get('/', requireAuth, async (c) => {
 
   const svcCountMap = new Map<string, number>();
   for (const s of svcRes.results || []) svcCountMap.set(s.device_id, s.cnt);
+
+  // Collect private /24 subnets of any online device that directly matches clientIp (bridges IPv4/IPv6 dual-stack on the same router)
+  const matchedSubnets = new Set<string>();
+  for (const row of dbRes.results || []) {
+    const live = onlineRes.map.get(row.id);
+    if (!live) continue;
+    const pub = live.remote_addr || row.public_ip || '';
+    if (samePublicNetwork(clientIp, pub)) {
+      const ips: string[] = live.sysinfo?.lan_ips?.length
+        ? live.sysinfo.lan_ips
+        : (() => {
+            try {
+              return JSON.parse(row.lan_ips_json || '[]');
+            } catch {
+              return [];
+            }
+          })();
+      if (live.sysinfo?.ip_local) ips.push(live.sysinfo.ip_local);
+      for (const ip of ips) {
+        const sub = privateSubnet24(ip);
+        if (sub) matchedSubnets.add(sub);
+      }
+    }
+  }
 
   const devices = await Promise.all(
     (dbRes.results || []).map(async (row) => {
@@ -114,7 +183,15 @@ devicesRouter.get('/', requireAuth, async (c) => {
       if (live?.sysinfo?.lan_ips?.length) lanIps = live.sysinfo.lan_ips;
 
       const publicIp = live?.remote_addr || row.public_ip || '';
-      const sameLanHint = Boolean(clientIp && publicIp && clientIp === publicIp);
+      const directMatch = samePublicNetwork(clientIp, publicIp);
+      const localIp = live?.sysinfo?.ip_local || row.ip_local || '';
+      const allLan = localIp ? [...lanIps, localIp] : lanIps;
+      // Dual-stack bridge: e.g., Win11 connected via home IPv4 while Mac/NAS connected via home IPv6 /64 on the same 192.168.68.x LAN
+      const dualStackLanMatch =
+        Boolean(live) &&
+        matchedSubnets.size > 0 &&
+        allLan.some((ip) => matchedSubnets.has(privateSubnet24(ip)));
+      const sameLanHint = directMatch || dualStackLanMatch;
 
       return {
         id: row.id,
@@ -126,7 +203,7 @@ devicesRouter.get('/', requireAuth, async (c) => {
         os: live?.sysinfo?.os || row.os,
         arch: live?.sysinfo?.arch || row.arch,
         hostname: live?.sysinfo?.hostname || row.hostname,
-        ip_local: live?.sysinfo?.ip_local || row.ip_local,
+        ip_local: localIp,
         lan_ips: lanIps,
         lan_port: live?.sysinfo?.lan_port || row.lan_port || 0,
         ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
@@ -135,6 +212,8 @@ devicesRouter.get('/', requireAuth, async (c) => {
         has_display: live?.sysinfo?.has_display !== undefined ? live.sysinfo.has_display : row.has_display === 1,
         has_vnc: live?.sysinfo?.has_vnc !== undefined ? live.sysinfo.has_vnc : row.has_vnc === 1,
         has_rdp: live?.sysinfo?.has_rdp !== undefined ? live.sysinfo.has_rdp : row.has_rdp === 1,
+        has_saved_vnc_creds: Boolean(row.vnc_creds_enc),
+        has_saved_ssh_creds: Boolean(row.ssh_creds_enc),
         has_ffmpeg: live?.sysinfo?.has_ffmpeg !== undefined ? live.sysinfo.has_ffmpeg : row.has_ffmpeg === 1,
         screens,
         cpu_cores: live?.sysinfo?.cpu_cores || 0,
@@ -789,6 +868,70 @@ devicesRouter.post('/:id/vnc-ticket', requireAuth, async (c) => {
       hostname: row.hostname,
     },
   });
+});
+
+// 10c. Encrypted per-device VNC & SSH credentials stored in user's Cloudflare D1 database (AES-256-GCM)
+devicesRouter.get('/:id/credentials', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const row = await c.env.DB.prepare('SELECT id, vnc_creds_enc, ssh_creds_enc FROM devices WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first<{ id: string; vnc_creds_enc?: string; ssh_creds_enc?: string }>();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const secret = c.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const [vnc, ssh] = await Promise.all([
+    decryptVaultJson<{ username?: string; password?: string }>(row.vnc_creds_enc, secret),
+    decryptVaultJson<{ username?: string; password?: string; private_key?: string; port?: number }>(row.ssh_creds_enc, secret),
+  ]);
+  return c.json({ vnc, ssh });
+});
+
+devicesRouter.put('/:id/credentials', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const row = await c.env.DB.prepare('SELECT id FROM devices WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first<{ id: string }>();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const secret = c.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const now = Date.now();
+  if (body.vnc !== undefined) {
+    const enc = body.vnc ? await encryptVaultJson(body.vnc, secret) : '';
+    await c.env.DB.prepare('UPDATE devices SET vnc_creds_enc = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+      .bind(enc, now, id, user.id)
+      .run();
+  }
+  if (body.ssh !== undefined) {
+    const enc = body.ssh ? await encryptVaultJson(body.ssh, secret) : '';
+    await c.env.DB.prepare('UPDATE devices SET ssh_creds_enc = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+      .bind(enc, now, id, user.id)
+      .run();
+  }
+  return c.json({ ok: true });
+});
+
+devicesRouter.delete('/:id/credentials', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const kind = (c.req.query('kind') || 'all').toLowerCase();
+  const now = Date.now();
+  if (kind === 'vnc') {
+    await c.env.DB.prepare("UPDATE devices SET vnc_creds_enc = '', updated_at = ? WHERE id = ? AND user_id = ?")
+      .bind(now, id, user.id)
+      .run();
+  } else if (kind === 'ssh') {
+    await c.env.DB.prepare("UPDATE devices SET ssh_creds_enc = '', updated_at = ? WHERE id = ? AND user_id = ?")
+      .bind(now, id, user.id)
+      .run();
+  } else {
+    await c.env.DB.prepare("UPDATE devices SET vnc_creds_enc = '', ssh_creds_enc = '', updated_at = ? WHERE id = ? AND user_id = ?")
+      .bind(now, id, user.id)
+      .run();
+  }
+  return c.json({ ok: true });
 });
 
 // 11. Audit logs

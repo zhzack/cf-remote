@@ -123,6 +123,8 @@ async function ensureSchema(db: D1Database) {
     `ALTER TABLE devices ADD COLUMN ssh_port INTEGER DEFAULT 22`,
     `ALTER TABLE devices ADD COLUMN has_vnc INTEGER DEFAULT 0`,
     `ALTER TABLE devices ADD COLUMN has_rdp INTEGER DEFAULT 0`,
+    `ALTER TABLE devices ADD COLUMN vnc_creds_enc TEXT DEFAULT ''`,
+    `ALTER TABLE devices ADD COLUMN ssh_creds_enc TEXT DEFAULT ''`,
     `ALTER TABLE pairing_codes ADD COLUMN device_slug TEXT DEFAULT ''`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_slug ON devices(slug)`,
   ];

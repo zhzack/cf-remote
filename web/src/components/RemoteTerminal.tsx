@@ -3,10 +3,12 @@ import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { RotateCcw, Lock, Terminal, KeyRound } from 'lucide-react';
 import { RemoteRTCClient } from '../lib/rtcClient';
+import { fetchApi } from '../api';
 
 interface Props {
   client: RemoteRTCClient | null;
   connected: boolean;
+  deviceId?: string;
   defaultSSHMode?: boolean;
   defaultSSHPort?: number;
   onRegisterWriter: (writer: (data: Uint8Array) => void) => void;
@@ -15,6 +17,7 @@ interface Props {
 export const RemoteTerminal: React.FC<Props> = ({
   client,
   connected,
+  deviceId,
   defaultSSHMode = false,
   defaultSSHPort = 22,
   onRegisterWriter,
@@ -30,6 +33,35 @@ export const RemoteTerminal: React.FC<Props> = ({
   const [sshKey, setSshKey] = useState('');
   const [sshPort, setSshPort] = useState(defaultSSHPort || 22);
   const [useKeyAuth, setUseKeyAuth] = useState(false);
+  const [saveToCloud, setSaveToCloud] = useState(true);
+  const [savedCloudSsh, setSavedCloudSsh] = useState<{
+    username?: string;
+    password?: string;
+    private_key?: string;
+    port?: number;
+  } | null>(null);
+  const autoSshTriedRef = useRef(false);
+
+  // Load encrypted SSH credentials from user's Cloudflare D1 database
+  useEffect(() => {
+    if (!deviceId) return;
+    fetchApi<{ ssh?: { username?: string; password?: string; private_key?: string; port?: number } | null }>(
+      `/api/devices/${deviceId}/credentials`
+    )
+      .then((res) => {
+        if (res?.ssh) {
+          setSavedCloudSsh(res.ssh);
+          if (res.ssh.username) setSshUser(res.ssh.username);
+          if (res.ssh.password) setSshPass(res.ssh.password);
+          if (res.ssh.private_key) {
+            setSshKey(res.ssh.private_key);
+            setUseKeyAuth(true);
+          }
+          if (res.ssh.port) setSshPort(res.ssh.port);
+        }
+      })
+      .catch(() => {});
+  }, [deviceId]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -91,9 +123,57 @@ export const RemoteTerminal: React.FC<Props> = ({
     }
   }, [connected, client, authMode]);
 
+  // Auto-login SSH when encrypted credentials are saved in Cloudflare D1
+  useEffect(() => {
+    if (
+      connected &&
+      client &&
+      termRef.current &&
+      fitRef.current &&
+      authMode === 'ssh' &&
+      !sshConnected &&
+      !autoSshTriedRef.current &&
+      savedCloudSsh?.username &&
+      (savedCloudSsh?.password || savedCloudSsh?.private_key)
+    ) {
+      autoSshTriedRef.current = true;
+      const port = savedCloudSsh.port || defaultSSHPort || 22;
+      fitRef.current.fit();
+      termRef.current.clear();
+      termRef.current.writeln(`\x1b[36m[SSH]\x1b[0m 使用云端保存的凭据自动登录 ${savedCloudSsh.username}@127.0.0.1:${port} ...`);
+      client.openSSHTerminal({
+        host: '127.0.0.1',
+        port,
+        user: savedCloudSsh.username,
+        password: savedCloudSsh.private_key ? '' : savedCloudSsh.password || '',
+        private_key: savedCloudSsh.private_key || '',
+        cols: termRef.current.cols || 120,
+        rows: termRef.current.rows || 32,
+      });
+      setSshConnected(true);
+      setTimeout(() => {
+        fitRef.current?.fit();
+        termRef.current?.focus();
+      }, 80);
+    }
+  }, [connected, client, authMode, sshConnected, savedCloudSsh, defaultSSHPort]);
+
   const handleSSHLogin = (e: React.FormEvent) => {
     e.preventDefault();
     if (!client || !termRef.current || !fitRef.current) return;
+    if (saveToCloud && deviceId) {
+      const payload = {
+        username: sshUser.trim(),
+        password: useKeyAuth ? '' : sshPass,
+        private_key: useKeyAuth ? sshKey : '',
+        port: sshPort,
+      };
+      setSavedCloudSsh(payload);
+      fetchApi(`/api/devices/${deviceId}/credentials`, {
+        method: 'PUT',
+        body: JSON.stringify({ ssh: payload }),
+      }).catch(() => {});
+    }
     fitRef.current.fit();
     termRef.current.clear();
     termRef.current.writeln(`\x1b[36m[SSH]\x1b[0m 正在登录目标本机 ${sshUser}@127.0.0.1:${sshPort} ...`);
@@ -204,7 +284,7 @@ export const RemoteTerminal: React.FC<Props> = ({
               </div>
               <div>
                 <div className="text-sm font-semibold text-white">SSH 系统账号登录</div>
-                <div className="text-[11px] text-slate-400">走目标机本机 SSH PAM 鉴权，密码绝不保存</div>
+                <div className="text-[11px] text-slate-400">支持 AES-256 加密保存至 Cloudflare 数据库免密自动登录</div>
               </div>
             </div>
 
@@ -266,13 +346,38 @@ export const RemoteTerminal: React.FC<Props> = ({
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={!connected}
-              className="w-full py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium transition"
-            >
-              {connected ? '立即登录 SSH 终端' : '正在等待通道建立...'}
-            </button>
+            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={saveToCloud}
+                onChange={(e) => setSaveToCloud(e.target.checked)}
+              />
+              <span>加密保存到我的 Cloudflare 数据库（所有端自动登录）</span>
+            </label>
+
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                disabled={!connected}
+                className="flex-1 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-medium transition"
+              >
+                {connected ? '立即登录 SSH 终端' : '正在等待通道建立...'}
+              </button>
+              {savedCloudSsh && deviceId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    fetchApi(`/api/devices/${deviceId}/credentials?kind=ssh`, { method: 'DELETE' }).catch(() => {});
+                    setSavedCloudSsh(null);
+                    setSshPass('');
+                    setSshKey('');
+                  }}
+                  className="px-3 py-2 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-300 text-xs hover:bg-rose-500/20 transition"
+                >
+                  清除保存
+                </button>
+              )}
+            </div>
           </form>
         </div>
       )}

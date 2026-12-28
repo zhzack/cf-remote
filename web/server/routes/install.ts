@@ -108,6 +108,14 @@ TMP_FILE="\${BIN_PATH}.tmp"
 curl -fSL "\${CONTROL_URL}/dl/\${ASSET}" -o "$TMP_FILE"
 chmod +x "$TMP_FILE"
 mv "$TMP_FILE" "$BIN_PATH"
+if [ "$OS" = "darwin" ]; then
+  if security find-identity -p codesigning "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null | grep -q "CFRemote Local Signer"; then
+    codesign --force --sign "CFRemote Local Signer" --identifier xyz.b1uegrey.cf-remote-agent "$BIN_PATH" 2>/dev/null || true
+    echo "[cf-remote] Signed with persistent CFRemote Local Signer certificate (preserves Screen Recording permission)"
+  else
+    codesign --force --sign - --identifier xyz.b1uegrey.cf-remote-agent "$BIN_PATH" 2>/dev/null || true
+  fi
+fi
 echo "[cf-remote] Installed binary to \${BIN_PATH}"
 
 if [ -n "$PAIR_CODE" ]; then

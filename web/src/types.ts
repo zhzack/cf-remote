@@ -34,6 +34,8 @@ export interface DeviceItem {
   has_display: boolean;
   has_vnc?: boolean;
   has_rdp?: boolean;
+  has_saved_vnc_creds?: boolean;
+  has_saved_ssh_creds?: boolean;
   has_ffmpeg: boolean;
   screens: ScreenDesc[];
   cpu_cores: number;

@@ -1003,9 +1003,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
               activeView === 'split'
                 ? 'flex-1 md:w-3/5 min-w-0 border-b md:border-b-0 md:border-r border-slate-800'
                 : 'flex-1 min-w-0'
-            } relative flex items-center justify-center bg-black overflow-hidden outline-none touch-none ${
-              controlCaptured ? 'cursor-crosshair' : 'cursor-default'
-            }`}
+            } relative flex items-center justify-center bg-black overflow-hidden outline-none touch-none cursor-default`}
           >
             {!isConnected && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 z-20 gap-3">
@@ -1060,6 +1058,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
             <RemoteTerminal
               client={clientRef.current}
               connected={isConnected}
+              deviceId={ticket.device.id}
               defaultSSHMode={ticket.mode === 'ssh'}
               defaultSSHPort={ticket.device.ssh_port || 22}
               onRegisterWriter={(writer) => {

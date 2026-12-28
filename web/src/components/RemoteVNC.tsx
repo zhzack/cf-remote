@@ -16,6 +16,7 @@ import {
 // @ts-ignore - @novnc/novnc v1.7+ exports ./core/rfb.js as default root entry
 import RFB from '@novnc/novnc';
 import { VNCTicketResponse } from '../types';
+import { fetchApi } from '../api';
 
 interface Props {
   ticket: VNCTicketResponse;
@@ -32,23 +33,12 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   const [statusMsg, setStatusMsg] = useState('正在通过 WSS 隧道连接系统原生 VNC...');
   const [desktopName, setDesktopName] = useState(ticket.device.name);
 
-  const credStorageKey = `cf_remote_vnc_creds_${ticket.device.id}`;
-  const loadSavedCreds = (): { username?: string; password?: string } | null => {
-    try {
-      const raw = localStorage.getItem(credStorageKey);
-      return raw ? JSON.parse(raw) : null;
-    } catch {
-      return null;
-    }
-  };
-  const savedInit = loadSavedCreds();
-
-  // Credentials prompt (supports Apple ARD username+password & standard VNC password + optional local browser remember)
+  // Cloud D1 encrypted credentials (AES-256-GCM synced across all user devices)
   const [needCreds, setNeedCreds] = useState(false);
   const [needUsername, setNeedUsername] = useState(ticket.device.os === 'darwin');
-  const [username, setUsername] = useState(savedInit?.username || (ticket.device.os === 'darwin' ? 'greyblue' : ''));
-  const [password, setPassword] = useState(savedInit?.password || '');
-  const [rememberLocal, setRememberLocal] = useState(true);
+  const [username, setUsername] = useState(ticket.device.os === 'darwin' ? 'greyblue' : '');
+  const [password, setPassword] = useState('');
+  const [saveToCloud, setSaveToCloud] = useState(true);
   const autoCredsTriedRef = useRef(false);
 
   // Controls
@@ -100,6 +90,17 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     setStatus('connecting');
     setStatusMsg(`正在连接 ${ticket.device.name} 系统原生 VNC (:${ticket.port})...`);
     setNeedCreds(false);
+    autoCredsTriedRef.current = false;
+
+    const cloudCredsPromise = fetchApi<{ vnc?: { username?: string; password?: string } | null }>(
+      `/api/devices/${ticket.device.id}/credentials`
+    )
+      .then((res) => {
+        if (res?.vnc?.username) setUsername(res.vnc.username);
+        if (res?.vnc?.password) setPassword(res.vnc.password);
+        return res?.vnc || null;
+      })
+      .catch(() => null);
 
     let rfb: any = null;
     try {
@@ -111,7 +112,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       rfb.viewOnly = false;
       rfb.qualityLevel = qualityLevel;
       rfb.compressionLevel = compressionLevel;
-      rfb.showDotCursor = true;
+      rfb.showDotCursor = false;
       rfbRef.current = rfb;
 
       rfb.addEventListener('connect', () => {
@@ -132,16 +133,16 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
         }
       });
 
-      rfb.addEventListener('credentialsrequired', (e: any) => {
+      rfb.addEventListener('credentialsrequired', async (e: any) => {
         const types: string[] = e?.detail?.types || [];
         const asksUser = types.includes('username');
         setNeedUsername(asksUser);
 
-        // Auto-submit locally remembered credentials once (stored strictly in this browser's localStorage)
-        const saved = loadSavedCreds();
+        // Auto-submit encrypted credentials saved in user's Cloudflare D1 database
+        const saved = await cloudCredsPromise;
         if (!autoCredsTriedRef.current && saved?.password && (!asksUser || saved?.username)) {
           autoCredsTriedRef.current = true;
-          setStatusMsg('正在使用本机记住的 VNC 凭据自动登录...');
+          setStatusMsg('正在使用云端保存的 VNC 凭据自动登录...');
           const creds: Record<string, string> = { password: saved.password };
           if (asksUser && saved.username) creds.username = saved.username;
           rfb.sendCredentials(creds);
@@ -153,9 +154,6 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       });
 
       rfb.addEventListener('securityfailure', (e: any) => {
-        try {
-          localStorage.removeItem(credStorageKey);
-        } catch {}
         setStatus('error');
         setNeedCreds(true);
         setStatusMsg(`认证失败：${e?.detail?.reason || '用户名或密码错误'}`);
@@ -182,14 +180,11 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     if (!rfbRef.current) return;
     const creds: Record<string, string> = { password };
     if (needUsername) creds.username = username.trim();
-    if (rememberLocal) {
-      try {
-        localStorage.setItem(credStorageKey, JSON.stringify(creds));
-      } catch {}
-    } else {
-      try {
-        localStorage.removeItem(credStorageKey);
-      } catch {}
+    if (saveToCloud) {
+      fetchApi(`/api/devices/${ticket.device.id}/credentials`, {
+        method: 'PUT',
+        body: JSON.stringify({ vnc: creds }),
+      }).catch(() => {});
     }
     rfbRef.current.sendCredentials(creds);
     setNeedCreds(false);
@@ -384,15 +379,13 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
 
           <button
             onClick={() => {
-              try {
-                localStorage.removeItem(credStorageKey);
-              } catch {}
+              fetchApi(`/api/devices/${ticket.device.id}/credentials?kind=vnc`, { method: 'DELETE' }).catch(() => {});
               setPassword('');
               setShowSettings(false);
             }}
             className="w-full py-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 text-[11px] transition"
           >
-            清除本机记住的 VNC 密码
+            清除云端保存的 VNC 密码
           </button>
         </div>
       )}
@@ -512,10 +505,10 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
               <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={rememberLocal}
-                  onChange={(e) => setRememberLocal(e.target.checked)}
+                  checked={saveToCloud}
+                  onChange={(e) => setSaveToCloud(e.target.checked)}
                 />
-                <span>仅在本机浏览器记住（下次免密自动登录，不上传云端）</span>
+                <span>AES-256 加密保存到我的 Cloudflare 数据库（所有端自动免密登录）</span>
               </label>
 
               <button
@@ -528,7 +521,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
           </div>
         )}
 
-        <div ref={screenRef} className="w-full h-full touch-none" />
+        <div ref={screenRef} className="w-full h-full touch-none [&_canvas]:!cursor-default" />
       </div>
     </div>
   );

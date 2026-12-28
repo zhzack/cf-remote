@@ -83,13 +83,13 @@ func CaptureDisplay(index int) (*image.RGBA, error) {
 	_ = f.Close()
 	defer os.Remove(tmpPath)
 
-	args := []string{"-x", "-t", "jpg", "-D", strconv.Itoa(index + 1), tmpPath}
+	args := []string{"-x", "-C", "-t", "jpg", "-D", strconv.Itoa(index + 1), tmpPath}
 	cmd := exec.Command("/usr/sbin/screencapture", args...)
 	out, err := cmd.CombinedOutput()
 	if err != nil || fileSize(tmpPath) == 0 {
 		if index == 0 {
 			// Fallback without -D flag for single-display / compatibility
-			cmd2 := exec.Command("/usr/sbin/screencapture", "-x", "-t", "jpg", tmpPath)
+			cmd2 := exec.Command("/usr/sbin/screencapture", "-x", "-C", "-t", "jpg", tmpPath)
 			out2, err2 := cmd2.CombinedOutput()
 			if err2 != nil {
 				detail := strings.TrimSpace(string(out2))

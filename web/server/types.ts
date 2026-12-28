@@ -51,6 +51,8 @@ export interface DeviceRow {
   has_vnc: number;
   has_rdp: number;
   has_ffmpeg: number;
+  vnc_creds_enc?: string;
+  ssh_creds_enc?: string;
   screens_json: string;
   agent_version: string;
   last_seen_at: number;
