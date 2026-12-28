@@ -32,13 +32,12 @@ installRouter.get('/dl/:asset', async (c) => {
     } catch {}
   }
 
-  // 2. Fallback: stream from GitHub Releases through Cloudflare Edge Cache
+  // 2. Fallback: stream directly from GitHub Releases (no cacheEverything on 302 presigned S3 URLs)
   const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
   const ghUrl = `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(asset)}`;
   const resp = await fetch(ghUrl, {
     headers: { 'User-Agent': 'cf-remote-worker/0.2' },
     redirect: 'follow',
-    cf: { cacheEverything: true, cacheTtl: 1800 } as any,
   });
 
   if (!resp.ok) {
