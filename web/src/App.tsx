@@ -30,6 +30,55 @@ import { NativeRDPModal } from './components/NativeRDPModal';
 import { ServicesPanel } from './components/ServicesPanel';
 import { RelayNodesPanel } from './components/RelayNodesPanel';
 
+interface SessionRouteTarget {
+  deviceId: string;
+  mode: 'full' | 'terminal' | 'ssh' | 'vnc';
+  display: number;
+  port: number;
+}
+
+function parseSessionRoute(): SessionRouteTarget | null {
+  if (typeof window === 'undefined') return null;
+  const params = new URLSearchParams(window.location.search);
+  const pathMatch = window.location.pathname.match(/^\/session\/(desktop|full|vnc|ssh|terminal)\/([^/?#]+)/i);
+  if (pathMatch) {
+    const rawMode = pathMatch[1].toLowerCase();
+    const mode: SessionRouteTarget['mode'] =
+      rawMode === 'vnc'
+        ? 'vnc'
+        : rawMode === 'ssh'
+        ? 'ssh'
+        : rawMode === 'terminal'
+        ? 'terminal'
+        : 'full';
+    return {
+      deviceId: decodeURIComponent(pathMatch[2]),
+      mode,
+      display: parseInt(params.get('display') || '0', 10) || 0,
+      port: parseInt(params.get('port') || '5900', 10) || 5900,
+    };
+  }
+  const autoId = params.get('auto_connect');
+  if (autoId) {
+    const rawMode = (params.get('mode') || 'full').toLowerCase();
+    const mode: SessionRouteTarget['mode'] =
+      rawMode === 'vnc'
+        ? 'vnc'
+        : rawMode === 'ssh'
+        ? 'ssh'
+        : rawMode === 'terminal'
+        ? 'terminal'
+        : 'full';
+    return {
+      deviceId: autoId,
+      mode,
+      display: parseInt(params.get('display') || '0', 10) || 0,
+      port: parseInt(params.get('port') || '5900', 10) || 5900,
+    };
+  }
+  return null;
+}
+
 function detectDedicatedDeviceSlug(): string | null {
   if (typeof window === 'undefined') return null;
   const host = window.location.hostname.toLowerCase();
@@ -59,7 +108,9 @@ export default function App() {
   const [activeTicket, setActiveTicket] = useState<ConnectTicketResponse | null>(null);
   const [activeVNCTicket, setActiveVNCTicket] = useState<VNCTicketResponse | null>(null);
   const [activeRDPTicket, setActiveRDPTicket] = useState<RDPTicketResponse | null>(null);
-  const [initialDisplay, setInitialDisplay] = useState<number>(0);
+  const [initialDisplay, setInitialDisplay] = useState<number>(() => parseSessionRoute()?.display || 0);
+  const [sessionRoute, setSessionRoute] = useState<SessionRouteTarget | null>(() => parseSessionRoute());
+  const [sessionError, setSessionError] = useState<string>('');
   const [toast, setToast] = useState('');
 
   // Dedicated r-<slug>.b1uegrey.xyz portal state
@@ -131,6 +182,8 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
+    // Dedicated session tab (/session/*): do not fetch dashboard device list in background
+    if (sessionRoute) return;
     if (dedicatedSlug) {
       fetchApi<{ device: any }>(`/api/devices/by-slug/${encodeURIComponent(dedicatedSlug)}`)
         .then((r) => setDedicatedDevice(r.device))
@@ -145,7 +198,7 @@ export default function App() {
       .catch(() => {});
     const timer = window.setInterval(loadDevices, 12000);
     return () => window.clearInterval(timer);
-  }, [user, dedicatedSlug, loadDevices]);
+  }, [user, dedicatedSlug, sessionRoute, loadDevices]);
 
   useEffect(() => {
     if (user && tab === 'audit') {
@@ -177,35 +230,49 @@ export default function App() {
     setUser(null);
   };
 
-  // Remember if this tab was directly opened as a dedicated remote-control tab
-  const [openedAsSessionTab, setOpenedAsSessionTab] = useState(false);
-
-  // Auto-connect when opened in a new tab (?auto_connect=<id>&mode=full|vnc|ssh|terminal&display=0&port=5900)
-  useEffect(() => {
-    if (!user || activeTicket || activeVNCTicket) return;
-    const params = new URLSearchParams(window.location.search);
-    const autoId = params.get('auto_connect');
-    if (autoId) {
-      setOpenedAsSessionTab(true);
-      const modeParam = params.get('mode') || 'full';
-      const dispParam = parseInt(params.get('display') || '0', 10) || 0;
-      const portParam = parseInt(params.get('port') || '5900', 10) || 5900;
-      if (modeParam === 'vnc') {
-        handleConnectVNC({ id: autoId }, portParam);
-      } else {
-        const mode: 'full' | 'terminal' | 'ssh' =
-          modeParam === 'terminal' ? 'terminal' : modeParam === 'ssh' ? 'ssh' : 'full';
-        setInitialDisplay(dispParam);
-        handleConnect({ id: autoId }, mode, dispParam);
+  // Direct session tab connection (/session/desktop|vnc|ssh|terminal/:deviceId) — zero homepage flash!
+  const startSessionRoute = useCallback(
+    async (target: SessionRouteTarget) => {
+      setSessionError('');
+      // Normalize legacy ?auto_connect=... URL to clean /session/<mode>/<id>
+      const modePath = target.mode === 'full' ? 'desktop' : target.mode;
+      const cleanUrl = new URL(`/session/${modePath}/${encodeURIComponent(target.deviceId)}`, window.location.origin);
+      if (target.mode === 'full' && target.display > 0) cleanUrl.searchParams.set('display', String(target.display));
+      if (target.mode === 'vnc' && target.port !== 5900) cleanUrl.searchParams.set('port', String(target.port));
+      if (window.location.pathname + window.location.search !== cleanUrl.pathname + cleanUrl.search) {
+        window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search);
       }
-      params.delete('auto_connect');
-      params.delete('mode');
-      params.delete('display');
-      params.delete('port');
-      const nextUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
-      window.history.replaceState({}, '', nextUrl);
-    }
-  }, [user]);
+
+      if (target.mode === 'vnc') {
+        try {
+          const ticket = await fetchApi<VNCTicketResponse>(`/api/devices/${target.deviceId}/vnc-ticket`, {
+            method: 'POST',
+            body: JSON.stringify({ port: target.port }),
+          });
+          setActiveVNCTicket(ticket);
+        } catch (e: any) {
+          setSessionError(e.message || '建立原生 VNC 通道失败');
+        }
+      } else {
+        try {
+          setInitialDisplay(target.display);
+          const ticket = await fetchApi<ConnectTicketResponse>(`/api/devices/${target.deviceId}/connect`, {
+            method: 'POST',
+            body: JSON.stringify({ mode: target.mode }),
+          });
+          setActiveTicket(ticket);
+        } catch (e: any) {
+          setSessionError(e.message || '建立远程会话失败');
+        }
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!user || !sessionRoute || activeTicket || activeVNCTicket) return;
+    startSessionRoute(sessionRoute);
+  }, [user, sessionRoute, activeTicket, activeVNCTicket, startSessionRoute]);
 
   // Update browser tab title to active remote device
   useEffect(() => {
@@ -215,17 +282,26 @@ export default function App() {
       document.title = `${activeTicket.device.name} · ${modeLabel} - cf-remote`;
     } else if (activeVNCTicket) {
       document.title = `${activeVNCTicket.device.name} · 原生VNC - cf-remote`;
+    } else if (sessionRoute) {
+      const modeLabel =
+        sessionRoute.mode === 'vnc'
+          ? '原生VNC'
+          : sessionRoute.mode === 'ssh'
+          ? 'SSH'
+          : sessionRoute.mode === 'terminal'
+          ? '终端'
+          : '桌面';
+      document.title = `正在连接 ${modeLabel} - cf-remote`;
     } else {
       document.title = 'cf-remote · 跨平台远程控制';
     }
-  }, [activeTicket, activeVNCTicket]);
+  }, [activeTicket, activeVNCTicket, sessionRoute]);
 
-  // Open remote control session in a new browser tab and immediately switch to it
+  // Open remote control session directly on clean /session/<mode>/<id> route in a new browser tab
   const openSessionInNewTab = (device: { id: string }, mode: 'full' | 'terminal' | 'ssh' | 'vnc', port = 5900) => {
-    const url = new URL(window.location.origin);
-    url.searchParams.set('auto_connect', device.id);
-    url.searchParams.set('mode', mode);
-    if (mode === 'vnc') url.searchParams.set('port', String(port));
+    const modePath = mode === 'full' ? 'desktop' : mode;
+    const url = new URL(`/session/${modePath}/${encodeURIComponent(device.id)}`, window.location.origin);
+    if (mode === 'vnc' && port !== 5900) url.searchParams.set('port', String(port));
     const win = window.open(url.toString(), '_blank');
     if (win) {
       win.focus();
@@ -353,6 +429,82 @@ export default function App() {
             </button>
           )}
         </div>
+      </div>
+    );
+  }
+
+  // Direct session route view (/session/desktop|vnc|ssh|terminal/:deviceId) — never flashes homepage!
+  if (sessionRoute) {
+    const exitSession = () => {
+      setActiveTicket(null);
+      setActiveVNCTicket(null);
+      setInitialDisplay(0);
+      window.close();
+      // Fallback if browser blocks window.close() (e.g., user typed URL directly)
+      setSessionRoute(null);
+      window.history.replaceState({}, '', '/');
+    };
+
+    if (activeTicket) {
+      return (
+        <RemoteDesktop
+          ticket={activeTicket}
+          initialDisplay={initialDisplay}
+          onExit={exitSession}
+        />
+      );
+    }
+    if (activeVNCTicket) {
+      return (
+        <RemoteVNC
+          ticket={activeVNCTicket}
+          onChangePort={(port) => handleConnectVNC(activeVNCTicket.device, port)}
+          onExit={exitSession}
+        />
+      );
+    }
+
+    const modeTitle =
+      sessionRoute.mode === 'vnc'
+        ? '系统原生 VNC'
+        : sessionRoute.mode === 'ssh'
+        ? 'SSH 密码终端'
+        : sessionRoute.mode === 'terminal'
+        ? '远程终端'
+        : '远程桌面';
+
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-[#060910] text-slate-200 p-4 gap-4">
+        {!sessionError ? (
+          <>
+            <div className="w-9 h-9 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+            <div className="text-sm font-medium">正在直接建立 {modeTitle} 安全通道...</div>
+            <div className="text-xs text-slate-500 font-mono">{sessionRoute.deviceId}</div>
+          </>
+        ) : (
+          <div className="max-w-sm w-full rounded-2xl border border-rose-500/40 bg-[#0f1624] p-6 text-center space-y-4">
+            <div className="text-sm font-semibold text-rose-300">连接失败</div>
+            <div className="text-xs text-slate-300">{sessionError}</div>
+            <div className="flex items-center justify-center gap-2 pt-1">
+              <button
+                onClick={() => startSessionRoute(sessionRoute)}
+                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition"
+              >
+                重试连接
+              </button>
+              <button
+                onClick={() => {
+                  setSessionRoute(null);
+                  setSessionError('');
+                  window.history.replaceState({}, '', '/');
+                }}
+                className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs transition"
+              >
+                返回控制台
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -610,7 +762,6 @@ export default function App() {
           onExit={() => {
             setActiveTicket(null);
             setInitialDisplay(0);
-            if (openedAsSessionTab) window.close();
           }}
         />
       )}
@@ -621,7 +772,6 @@ export default function App() {
           onChangePort={(port) => handleConnectVNC(activeVNCTicket.device, port)}
           onExit={() => {
             setActiveVNCTicket(null);
-            if (openedAsSessionTab) window.close();
           }}
         />
       )}

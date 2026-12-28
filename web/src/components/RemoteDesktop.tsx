@@ -308,11 +308,9 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
   };
 
   const openDisplayInNewWindow = (displayIdx: number) => {
-    const url = new URL(window.location.origin);
-    url.searchParams.set('auto_connect', ticket.device.id);
-    url.searchParams.set('mode', 'full');
+    const url = new URL(`/session/desktop/${encodeURIComponent(ticket.device.id)}`, window.location.origin);
     url.searchParams.set('display', String(displayIdx));
-    window.open(url.toString(), `_blank`, 'noopener,noreferrer');
+    window.open(url.toString(), '_blank');
   };
 
   const getNormalizedCoords = (clientX: number, clientY: number) => {
