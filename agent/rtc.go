@@ -1,0 +1,407 @@
+package main
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"log"
+	"sync"
+
+	"github.com/pion/webrtc/v4"
+)
+
+type PeerSession struct {
+	SessionID string
+	Mode      string
+	sendSig   func(SignalMessage)
+
+	mu            sync.Mutex
+	pc            *webrtc.PeerConnection
+	ctrlDC        *webrtc.DataChannel
+	termDC        *webrtc.DataChannel
+	videoStreamer *VideoStreamer
+	term          TerminalBackend
+	termViaWSS    bool
+	remoteDescSet bool
+	pendingICE    []webrtc.ICECandidateInit
+	displayIdx    int
+	closed        bool
+}
+
+func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig func(SignalMessage)) (*PeerSession, error) {
+	rtcICE := make([]webrtc.ICEServer, 0, len(iceServers)+1)
+	for _, s := range iceServers {
+		rtcICE = append(rtcICE, webrtc.ICEServer{
+			URLs:           s.URLs,
+			Username:       s.Username,
+			Credential:     s.Credential,
+			CredentialType: webrtc.ICECredentialTypePassword,
+		})
+	}
+	if len(rtcICE) == 0 {
+		rtcICE = append(rtcICE, webrtc.ICEServer{
+			URLs: []string{"stun:stun.miwifi.com:3478", "stun:stun.l.google.com:19302"},
+		})
+	}
+
+	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{
+		ICEServers: rtcICE,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	ps := &PeerSession{
+		SessionID: sessionID,
+		Mode:      mode,
+		sendSig:   sendSig,
+		pc:        pc,
+	}
+
+	var videoTrack *webrtc.TrackLocalStaticSample
+	if mode != "terminal" && mode != "ssh" && len(ListDisplays()) > 0 {
+		videoTrack, err = webrtc.NewTrackLocalStaticSample(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
+			"screen",
+			"remote-screen",
+		)
+		if err == nil {
+			if _, addErr := pc.AddTrack(videoTrack); addErr != nil {
+				videoTrack = nil
+			}
+		}
+	}
+
+	ps.videoStreamer = NewVideoStreamer(videoTrack, func(v interface{}) {
+		ps.sendControl(v)
+	})
+
+	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
+		if c == nil {
+			return
+		}
+		payload, _ := json.Marshal(c.ToJSON())
+		ps.sendSig(SignalMessage{
+			Type:      "ice",
+			SessionID: ps.SessionID,
+			Payload:   payload,
+		})
+	})
+
+	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
+		log.Printf("[RTC] Session %s state -> %s", ps.SessionID, state.String())
+		switch state {
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+			ps.Close()
+		}
+	})
+
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		label := dc.Label()
+		switch label {
+		case "control":
+			ps.mu.Lock()
+			ps.ctrlDC = dc
+			ps.mu.Unlock()
+			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+				ps.handleControlMessage(msg.Data)
+			})
+		case "video":
+			ps.videoStreamer.SetDataChannel(dc)
+			dc.OnOpen(func() {
+				if ps.Mode != "terminal" && ps.Mode != "ssh" && len(ListDisplays()) > 0 {
+					ps.videoStreamer.Start()
+				}
+			})
+		case "terminal":
+			ps.mu.Lock()
+			ps.termDC = dc
+			ps.mu.Unlock()
+			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+				ps.handleTerminalMessage(msg.Data, false)
+			})
+		}
+	})
+
+	return ps, nil
+}
+
+func (ps *PeerSession) HandleOffer(raw json.RawMessage) error {
+	var offer webrtc.SessionDescription
+	if err := json.Unmarshal(raw, &offer); err != nil {
+		return err
+	}
+	if err := ps.pc.SetRemoteDescription(offer); err != nil {
+		return err
+	}
+
+	ps.mu.Lock()
+	ps.remoteDescSet = true
+	queued := ps.pendingICE
+	ps.pendingICE = nil
+	ps.mu.Unlock()
+
+	for _, c := range queued {
+		_ = ps.pc.AddICECandidate(c)
+	}
+
+	answer, err := ps.pc.CreateAnswer(nil)
+	if err != nil {
+		return err
+	}
+	if err := ps.pc.SetLocalDescription(answer); err != nil {
+		return err
+	}
+
+	payload, _ := json.Marshal(answer)
+	ps.sendSig(SignalMessage{
+		Type:      "answer",
+		SessionID: ps.SessionID,
+		Payload:   payload,
+	})
+	return nil
+}
+
+func (ps *PeerSession) HandleICE(raw json.RawMessage) error {
+	var cand webrtc.ICECandidateInit
+	if err := json.Unmarshal(raw, &cand); err != nil {
+		return err
+	}
+	ps.mu.Lock()
+	if !ps.remoteDescSet {
+		ps.pendingICE = append(ps.pendingICE, cand)
+		ps.mu.Unlock()
+		return nil
+	}
+	ps.mu.Unlock()
+	return ps.pc.AddICECandidate(cand)
+}
+
+func (ps *PeerSession) sendControl(v interface{}) {
+	ps.mu.Lock()
+	dc := ps.ctrlDC
+	ps.mu.Unlock()
+	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
+		return
+	}
+	b, _ := json.Marshal(v)
+	_ = dc.SendText(string(b))
+}
+
+func (ps *PeerSession) handleControlMessage(raw []byte) {
+	var msg ControlMessage
+	if err := json.Unmarshal(raw, &msg); err != nil {
+		return
+	}
+	switch msg.T {
+	case "ping":
+		ps.sendControl(map[string]interface{}{"t": "pong", "ts": msg.TS})
+	case "video_cfg":
+		cfg := DefaultVideoConfig()
+		if msg.Mode != "" {
+			cfg.Mode = msg.Mode
+		}
+		if msg.FPS > 0 {
+			cfg.FPS = msg.FPS
+		}
+		if msg.Quality > 0 {
+			cfg.Quality = msg.Quality
+		}
+		if msg.Scale > 0 {
+			cfg.Scale = msg.Scale
+		}
+		cfg.Display = msg.Display
+		if msg.Enabled != nil {
+			cfg.Enabled = *msg.Enabled
+		}
+		ps.mu.Lock()
+		ps.displayIdx = cfg.Display
+		ps.mu.Unlock()
+		ps.videoStreamer.UpdateConfig(cfg)
+	case "mouse_move":
+		ps.mu.Lock()
+		d := ps.displayIdx
+		ps.mu.Unlock()
+		InjectMouseMove(d, msg.X, msg.Y)
+	case "mouse_btn":
+		ps.mu.Lock()
+		d := ps.displayIdx
+		ps.mu.Unlock()
+		InjectMouseButton(d, msg.Btn, msg.Down, msg.X, msg.Y)
+	case "mouse_wheel":
+		InjectMouseWheel(msg.DX, msg.DY)
+	case "key":
+		InjectKey(msg.Code, msg.Key, msg.Down)
+	case "hotkey":
+		InjectHotkey(msg.Keys)
+	case "clipboard_set":
+		go SetClipboardText(msg.Text)
+	}
+}
+
+func (ps *PeerSession) HandleWSSTerminal(msgType string, payload json.RawMessage) {
+	var tm TerminalMessage
+	_ = json.Unmarshal(payload, &tm)
+	switch msgType {
+	case "term_open":
+		tm.T = "open"
+	case "term_open_ssh":
+		tm.T = "open_ssh"
+	case "term_in":
+		tm.T = "in"
+	case "term_resize":
+		tm.T = "resize"
+	case "term_close":
+		tm.T = "close"
+	}
+	b, _ := json.Marshal(tm)
+	ps.handleTerminalMessage(b, true)
+}
+
+func (ps *PeerSession) sendTermOutput(data []byte, viaWSS bool) {
+	encoded := base64.StdEncoding.EncodeToString(data)
+	outMsg := TerminalMessage{T: "out", Data: encoded, B64: true}
+	if viaWSS {
+		ps.sendSig(SignalMessage{
+			Type:      "term_out",
+			SessionID: ps.SessionID,
+			Payload:   mustJSON(outMsg),
+		})
+		return
+	}
+	ps.mu.Lock()
+	dc := ps.termDC
+	ps.mu.Unlock()
+	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+		b, _ := json.Marshal(outMsg)
+		_ = dc.SendText(string(b))
+	}
+}
+
+func (ps *PeerSession) sendTermExit(code int, viaWSS bool) {
+	exitMsg := TerminalMessage{T: "exit", Code: code}
+	if viaWSS {
+		ps.sendSig(SignalMessage{
+			Type:      "term_exit",
+			SessionID: ps.SessionID,
+			Payload:   mustJSON(exitMsg),
+		})
+		return
+	}
+	ps.mu.Lock()
+	dc := ps.termDC
+	ps.mu.Unlock()
+	if dc != nil && dc.ReadyState() == webrtc.DataChannelStateOpen {
+		b, _ := json.Marshal(exitMsg)
+		_ = dc.SendText(string(b))
+	}
+}
+
+func (ps *PeerSession) attachTerminalBackend(backend TerminalBackend, viaWSS bool) {
+	ps.mu.Lock()
+	if ps.closed {
+		ps.mu.Unlock()
+		_ = backend.Close()
+		return
+	}
+	if ps.term != nil {
+		_ = ps.term.Close()
+	}
+	ps.term = backend
+	ps.termViaWSS = viaWSS
+	ps.mu.Unlock()
+
+	go func() {
+		buf := make([]byte, 8192)
+		for {
+			n, err := backend.Read(buf)
+			if n > 0 {
+				ps.sendTermOutput(buf[:n], viaWSS)
+			}
+			if err != nil {
+				ps.sendTermExit(0, viaWSS)
+				return
+			}
+		}
+	}()
+}
+
+func (ps *PeerSession) handleTerminalMessage(raw []byte, viaWSS bool) {
+	var tm TerminalMessage
+	if err := json.Unmarshal(raw, &tm); err != nil {
+		return
+	}
+	switch tm.T {
+	case "open":
+		ptySess, err := StartPTY(tm.Cols, tm.Rows, tm.Shell)
+		if err != nil {
+			ps.sendTermOutput([]byte("\r\n[Agent Error] 启动本地终端失败: "+err.Error()+"\r\n"), viaWSS)
+			ps.sendTermExit(1, viaWSS)
+			return
+		}
+		ps.attachTerminalBackend(ptySess, viaWSS)
+
+	case "open_ssh":
+		sshSess, err := StartSSHPTY(tm.Host, tm.Port, tm.User, tm.Password, tm.PrivateKey, tm.Cols, tm.Rows)
+		if err != nil {
+			ps.sendTermOutput([]byte("\r\n\x1b[31m[SSH 登录失败]\x1b[0m "+err.Error()+"\r\n"), viaWSS)
+			ps.sendTermExit(1, viaWSS)
+			return
+		}
+		ps.attachTerminalBackend(sshSess, viaWSS)
+
+	case "in":
+		ps.mu.Lock()
+		p := ps.term
+		ps.mu.Unlock()
+		if p == nil {
+			return
+		}
+		var data []byte
+		if tm.B64 {
+			data, _ = base64.StdEncoding.DecodeString(tm.Data)
+		} else {
+			data = []byte(tm.Data)
+		}
+		_, _ = p.Write(data)
+
+	case "resize":
+		ps.mu.Lock()
+		p := ps.term
+		ps.mu.Unlock()
+		if p != nil {
+			_ = p.Resize(tm.Cols, tm.Rows)
+		}
+
+	case "close":
+		ps.mu.Lock()
+		if ps.term != nil {
+			_ = ps.term.Close()
+			ps.term = nil
+		}
+		ps.mu.Unlock()
+	}
+}
+
+func (ps *PeerSession) Close() {
+	ps.mu.Lock()
+	if ps.closed {
+		ps.mu.Unlock()
+		return
+	}
+	ps.closed = true
+	p := ps.term
+	ps.term = nil
+	vs := ps.videoStreamer
+	pc := ps.pc
+	ps.mu.Unlock()
+
+	if vs != nil {
+		vs.Stop()
+	}
+	if p != nil {
+		_ = p.Close()
+	}
+	if pc != nil {
+		_ = pc.Close()
+	}
+}

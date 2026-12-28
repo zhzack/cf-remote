@@ -1,0 +1,105 @@
+export interface Env {
+  DB: D1Database;
+  ASSETS: Fetcher;
+  EDGE_RELAY: DurableObjectNamespace;
+  JWT_SECRET?: string;
+  ROOT_DOMAIN?: string;
+  AUTH_URL?: string;
+  GITHUB_REPO?: string;
+  RELAY_HTTP_URL?: string;
+  RELAY_WS_URL?: string;
+  TURN_HOST?: string;
+  TURN_PORT?: string;
+  RELAY_SECRET?: string;
+  TURN_SECRET?: string;
+}
+
+export interface UserSession {
+  id: string;
+  username: string;
+  nickname: string;
+  role: string;
+  status: string;
+  allowedApps: string[];
+}
+
+export interface ScreenDesc {
+  index: number;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface DeviceRow {
+  id: string;
+  user_id: string;
+  name: string;
+  slug: string | null;
+  group_name: string;
+  remark: string;
+  secret_hash: string;
+  os: string;
+  arch: string;
+  hostname: string;
+  ip_local: string;
+  public_ip: string;
+  lan_ips_json: string;
+  lan_port: number;
+  ssh_port: number;
+  has_display: number;
+  has_ffmpeg: number;
+  screens_json: string;
+  agent_version: string;
+  last_seen_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface RelayNodeRow {
+  id: string;
+  user_id: string;
+  name: string;
+  http_url: string;
+  ws_url: string;
+  turn_host: string;
+  turn_port: number;
+  relay_secret: string;
+  turn_secret: string;
+  is_active: number;
+  enabled: number;
+  remark: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface DeviceServiceRow {
+  id: string;
+  user_id: string;
+  device_id: string;
+  slug: string;
+  name: string;
+  target_url: string;
+  lan_url: string;
+  auth_mode: string;
+  access_password: string;
+  lan_redirect: number;
+  enabled: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SysInfoPayload {
+  hostname?: string;
+  os?: string;
+  arch?: string;
+  cpu_cores?: number;
+  ip_local?: string;
+  lan_ips?: string[];
+  lan_port?: number;
+  ssh_port?: number;
+  has_display?: boolean;
+  has_ffmpeg?: boolean;
+  screens?: ScreenDesc[];
+  agent_version?: string;
+}

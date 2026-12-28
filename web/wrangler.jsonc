@@ -1,0 +1,53 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "cf-remote",
+  "main": "server/index.ts",
+  "compatibility_date": "2024-09-23",
+  "compatibility_flags": [
+    "nodejs_compat"
+  ],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "cf_remote_db",
+      "database_id": "3085cf49-f6d5-4292-8b0d-ea6f6b2d9acb"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "EDGE_RELAY",
+        "class_name": "EdgeRelay"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "EdgeRelay"
+      ]
+    }
+  ],
+  "vars": {
+    "ROOT_DOMAIN": "b1uegrey.xyz",
+    "AUTH_URL": "https://auth.b1uegrey.xyz",
+    "GITHUB_REPO": "zhzack/cf-remote",
+    "RELAY_HTTP_URL": "https://relay.b1uegrey.xyz",
+    "RELAY_WS_URL": "wss://relay.b1uegrey.xyz",
+    "TURN_HOST": "139.196.110.243",
+    "TURN_PORT": "3478"
+  },
+  "routes": [
+    {
+      "pattern": "remote.b1uegrey.xyz",
+      "custom_domain": true
+    }
+  ]
+}
+

@@ -1,0 +1,449 @@
+import React, { useState } from 'react';
+import {
+  Monitor,
+  Terminal,
+  Cpu,
+  Server,
+  Trash2,
+  Edit3,
+  Plus,
+  RefreshCw,
+  Wifi,
+  WifiOff,
+  Check,
+  X,
+  Search,
+  Lock,
+  Globe,
+  Zap,
+  Copy,
+  ExternalLink,
+} from 'lucide-react';
+import { DeviceItem } from '../types';
+
+interface Props {
+  devices: DeviceItem[];
+  relayOk: boolean;
+  activeRelayName: string;
+  isFallbackDO: boolean;
+  loading: boolean;
+  onRefresh: () => void;
+  onAddDevice: () => void;
+  onConnect: (device: DeviceItem, mode: 'full' | 'terminal' | 'ssh') => void;
+  onOpenServices: (deviceId: string) => void;
+  onUpdateDevice: (
+    id: string,
+    patch: { name?: string; slug?: string; group_name?: string; remark?: string; ssh_port?: number }
+  ) => Promise<void>;
+  onDeleteDevice: (id: string) => Promise<void>;
+}
+
+function formatTimeAgo(ts: number): string {
+  if (!ts) return '从未上线';
+  const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diff < 60) return `${diff} 秒前`;
+  if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+  return `${Math.floor(diff / 86400)} 天前`;
+}
+
+function osLabel(os: string): string {
+  switch ((os || '').toLowerCase()) {
+    case 'windows':
+      return 'Windows';
+    case 'darwin':
+      return 'macOS';
+    case 'linux':
+      return 'Linux';
+    default:
+      return os || '未知系统';
+  }
+}
+
+export const DeviceList: React.FC<Props> = ({
+  devices,
+  relayOk,
+  activeRelayName,
+  isFallbackDO,
+  loading,
+  onRefresh,
+  onAddDevice,
+  onConnect,
+  onOpenServices,
+  onUpdateDevice,
+  onDeleteDevice,
+}) => {
+  const [selectedGroup, setSelectedGroup] = useState<string>('全部');
+  const [keyword, setKeyword] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editSlug, setEditSlug] = useState('');
+  const [editGroup, setEditGroup] = useState('');
+  const [editRemark, setEditRemark] = useState('');
+  const [editSshPort, setEditSshPort] = useState(22);
+  const [copiedId, setCopiedId] = useState('');
+
+  const groups = ['全部', ...Array.from(new Set(devices.map((d) => d.group_name || '默认分组')))];
+
+  const filtered = devices.filter((d) => {
+    if (selectedGroup !== '全部' && (d.group_name || '默认分组') !== selectedGroup) return false;
+    if (keyword.trim()) {
+      const q = keyword.toLowerCase();
+      return (
+        d.name.toLowerCase().includes(q) ||
+        d.hostname.toLowerCase().includes(q) ||
+        (d.slug || '').toLowerCase().includes(q) ||
+        d.ip_local.toLowerCase().includes(q) ||
+        d.remark.toLowerCase().includes(q)
+      );
+    }
+    return true;
+  });
+
+  const onlineCount = devices.filter((d) => d.online).length;
+
+  const startEdit = (d: DeviceItem) => {
+    setEditingId(d.id);
+    setEditName(d.name);
+    setEditSlug(d.slug || '');
+    setEditGroup(d.group_name || '默认分组');
+    setEditRemark(d.remark || '');
+    setEditSshPort(d.ssh_port || 22);
+  };
+
+  const saveEdit = async () => {
+    if (!editingId) return;
+    await onUpdateDevice(editingId, {
+      name: editName.trim(),
+      slug: editSlug.trim(),
+      group_name: editGroup.trim() || '默认分组',
+      remark: editRemark.trim(),
+      ssh_port: editSshPort,
+    });
+    setEditingId(null);
+  };
+
+  const copySshCmd = async (d: DeviceItem) => {
+    const cmd = `ssh root@${d.domain}`;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedId(d.id);
+      setTimeout(() => setCopiedId(''), 1800);
+    } catch {}
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div
+            className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
+              relayOk
+                ? isFallbackDO
+                  ? 'border-violet-500/40 bg-violet-500/15 text-violet-300'
+                  : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-300'
+            }`}
+          >
+            {relayOk ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
+            主中继：{activeRelayName || '国内 ECS'}（{relayOk ? '在线' : '应急 DO 接管中'}）
+          </div>
+          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs border border-slate-700/80 bg-slate-800/60 text-slate-300">
+            在线 <span className="font-semibold text-emerald-400">{onlineCount}</span> / {devices.length} 台
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1 md:w-56">
+            <Search className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              placeholder="搜索设备名 / 域名 / IP"
+              className="w-full rounded-lg border border-slate-700/80 bg-slate-900/80 pl-9 pr-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+            />
+          </div>
+          <button
+            onClick={onRefresh}
+            disabled={loading}
+            className="p-2 rounded-lg border border-slate-700/80 bg-slate-800/70 hover:bg-slate-700/70 text-slate-200 transition"
+            title="刷新在线状态"
+          >
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+          </button>
+          <button
+            onClick={onAddDevice}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-sm font-medium shadow-lg shadow-sky-900/30 transition"
+          >
+            <Plus className="w-4 h-4" />
+            添加设备
+          </button>
+        </div>
+      </div>
+
+      {groups.length > 2 && (
+        <div className="flex flex-wrap gap-2">
+          {groups.map((g) => (
+            <button
+              key={g}
+              onClick={() => setSelectedGroup(g)}
+              className={`px-3 py-1 rounded-full text-xs font-medium transition ${
+                selectedGroup === g
+                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                  : 'bg-slate-800/50 text-slate-400 border border-slate-800 hover:text-slate-200'
+              }`}
+            >
+              {g}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {filtered.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-slate-700/80 bg-slate-900/40 p-12 text-center">
+          <Monitor className="w-10 h-10 text-slate-600 mx-auto mb-3" />
+          <div className="text-slate-300 font-medium">暂无受管设备</div>
+          <p className="text-xs text-slate-500 mt-1.5">
+            点击右上角「添加设备」复制一行命令全自动安装，或直接填 SSH 账密远程一键部署。
+          </p>
+          <button
+            onClick={onAddDevice}
+            className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-sm font-medium transition"
+          >
+            <Plus className="w-4 h-4" />
+            立即添加第一台设备
+          </button>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {filtered.map((d) => {
+            const isEditing = editingId === d.id;
+            const OsIcon = d.os === 'linux' && !d.has_display ? Server : d.os === 'darwin' ? Cpu : Monitor;
+
+            return (
+              <div
+                key={d.id}
+                className={`rounded-2xl border p-4 transition flex flex-col justify-between ${
+                  d.online
+                    ? 'border-slate-700/80 bg-[#111929]/90 hover:border-sky-500/50'
+                    : 'border-slate-800/80 bg-[#0c1220]/70 opacity-80'
+                }`}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                          d.online
+                            ? 'bg-sky-500/15 text-sky-400 border border-sky-500/30'
+                            : 'bg-slate-800 text-slate-500 border border-slate-700'
+                        }`}
+                      >
+                        <OsIcon className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              d.online ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-slate-600'
+                            }`}
+                          />
+                          <h3 className="font-semibold text-slate-100 truncate">{d.name}</h3>
+                          {d.online && d.same_lan_hint && (
+                            <span
+                              title="检测到与当前浏览器处于同一局域网，自动启用局域网直连加速"
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300 shrink-0"
+                            >
+                              <Zap className="w-2.5 h-2.5" />
+                              同局域网
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                          <span>
+                            {osLabel(d.os)} {d.arch}
+                          </span>
+                          <span>·</span>
+                          <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-300">
+                            {d.group_name || '默认分组'}
+                          </span>
+                          {d.via_edge_do && (
+                            <span className="px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-300">应急 DO</span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => startEdit(d)}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
+                        title="编辑名称、专属域名与 SSH 端口"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        onClick={() => {
+                          if (window.confirm(`确定移除设备「${d.name}」吗？同时会删除关联的子服务映射。`)) {
+                            onDeleteDevice(d.id);
+                          }
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"
+                        title="解绑并删除设备"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Dedicated domain row */}
+                  {d.domain && !isEditing && (
+                    <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-[11px]">
+                      <a
+                        href={`https://${d.domain}`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1.5 font-mono text-sky-300 hover:text-sky-200 truncate"
+                        title="打开设备专属远程/SSH 入口"
+                      >
+                        <Globe className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{d.domain}</span>
+                        <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-70" />
+                      </a>
+                      <button
+                        onClick={() => copySshCmd(d)}
+                        className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0 transition"
+                        title="复制本机 SSH 命令"
+                      >
+                        {copiedId === d.id ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        SSH
+                      </button>
+                    </div>
+                  )}
+
+                  {isEditing ? (
+                    <div className="mt-3 space-y-2 rounded-xl bg-slate-900/90 p-3 border border-slate-700">
+                      <input
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        placeholder="设备名称"
+                        className="w-full rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                      />
+                      <div className="grid grid-cols-3 gap-2">
+                        <div className="col-span-2 flex items-center rounded bg-slate-950 border border-slate-700 overflow-hidden">
+                          <span className="px-2 text-[11px] text-slate-500">r-</span>
+                          <input
+                            value={editSlug}
+                            onChange={(e) => setEditSlug(e.target.value)}
+                            placeholder="专属域名"
+                            className="w-full bg-transparent px-1 py-1.5 text-xs text-white focus:outline-none"
+                          />
+                        </div>
+                        <input
+                          type="number"
+                          value={editSshPort}
+                          onChange={(e) => setEditSshPort(Number(e.target.value) || 22)}
+                          placeholder="SSH 端口"
+                          className="rounded bg-slate-950 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                        />
+                      </div>
+                      <input
+                        value={editGroup}
+                        onChange={(e) => setEditGroup(e.target.value)}
+                        placeholder="分组"
+                        className="w-full rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                      />
+                      <input
+                        value={editRemark}
+                        onChange={(e) => setEditRemark(e.target.value)}
+                        placeholder="备注"
+                        className="w-full rounded bg-slate-950 border border-slate-700 px-2.5 py-1.5 text-xs text-white"
+                      />
+                      <div className="flex justify-end gap-2 pt-1">
+                        <button
+                          onClick={() => setEditingId(null)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-slate-800 text-xs text-slate-300"
+                        >
+                          <X className="w-3 h-3" /> 取消
+                        </button>
+                        <button
+                          onClick={saveEdit}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-sky-600 text-xs text-white"
+                        >
+                          <Check className="w-3 h-3" /> 保存
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs text-slate-400 bg-slate-900/60 rounded-xl p-2.5 border border-slate-800/80">
+                      <div>
+                        <div className="text-[11px] text-slate-500">内网 IP / 端口</div>
+                        <div className="font-mono text-slate-200 truncate mt-0.5">
+                          {d.ip_local || d.hostname || '-'}
+                        </div>
+                      </div>
+                      <div>
+                        <div className="text-[11px] text-slate-500">状态 / 子服务</div>
+                        <div className="text-slate-200 truncate mt-0.5 flex items-center justify-between gap-1">
+                          <span className="truncate">
+                            {d.online
+                              ? d.screens?.length
+                                ? `${d.screens.length} 屏`
+                                : '在线(无屏)'
+                              : `离线·${formatTimeAgo(d.last_seen_at)}`}
+                          </span>
+                          <button
+                            onClick={() => onOpenServices(d.id)}
+                            className="text-[11px] text-sky-400 hover:underline shrink-0"
+                          >
+                            {d.service_count > 0 ? `${d.service_count} 服务` : '+服务'}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Action buttons */}
+                <div className="mt-3.5 grid grid-cols-3 gap-1.5">
+                  {d.has_display && (
+                    <button
+                      disabled={!d.online}
+                      onClick={() => onConnect(d, 'full')}
+                      className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      桌面
+                    </button>
+                  )}
+                  <button
+                    disabled={!d.online}
+                    onClick={() => onConnect(d, 'ssh')}
+                    className={`${
+                      d.has_display ? '' : 'col-span-2'
+                    } inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition`}
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    密码SSH
+                  </button>
+                  <button
+                    disabled={!d.online}
+                    onClick={() => onConnect(d, 'terminal')}
+                    className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700/80 disabled:opacity-40 text-slate-100 text-xs font-medium transition"
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                    终端
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

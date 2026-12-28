@@ -1,0 +1,723 @@
+import { Hono } from 'hono';
+import { Env, UserSession, DeviceRow, SysInfoPayload } from '../types';
+import { requireAuth, extractCandidateTokens, DEFAULT_JWT_SECRET } from '../auth';
+import { verify } from 'hono/jwt';
+import { buildICEServers, generatePairCode, randomHex, sha256Hex, signRelayTicket } from '../crypto';
+import { getActiveRelayConfig, getEmergencyDOClientWsUrl, getEmergencyDOWsUrl, slugifyName } from '../relayResolver';
+import { dispatchUserWebhook } from '../webhook';
+
+export const devicesRouter = new Hono<{ Bindings: Env; Variables: { user: UserSession; token: string } }>();
+
+interface RelayOnlineEntry {
+  device_id: string;
+  owner_id: string;
+  connected_at: number;
+  last_seen: number;
+  remote_addr: string;
+  sysinfo?: SysInfoPayload;
+  via_edge_do?: boolean;
+}
+
+async function fetchOnlineMap(
+  env: Env,
+  ownerId: string,
+  origin: string
+): Promise<{ map: Map<string, RelayOnlineEntry>; relayOk: boolean; activeRelayName: string; isFallbackDO: boolean }> {
+  const active = await getActiveRelayConfig(env, origin);
+  const map = new Map<string, RelayOnlineEntry>();
+  let relayOk = false;
+
+  if (!active.isFallbackDO) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3000);
+      const res = await fetch(`${active.httpUrl}/internal/online?owner_id=${encodeURIComponent(ownerId)}`, {
+        headers: { 'X-Relay-Secret': active.relaySecret },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        relayOk = true;
+        const data = (await res.json()) as { devices?: RelayOnlineEntry[] };
+        for (const d of data.devices || []) map.set(d.device_id, d);
+      }
+    } catch {}
+  }
+
+  // Merge any devices currently connected via Cloudflare Edge DO emergency fallback
+  try {
+    const stub = env.EDGE_RELAY.get(env.EDGE_RELAY.idFromName('global'));
+    const res = await stub.fetch(`https://edge-relay/internal/online?owner_id=${encodeURIComponent(ownerId)}`);
+    if (res.ok) {
+      const data = (await res.json()) as { devices?: RelayOnlineEntry[] };
+      for (const d of data.devices || []) {
+        if (!map.has(d.device_id)) {
+          map.set(d.device_id, { ...d, via_edge_do: true });
+        }
+      }
+      if (active.isFallbackDO) relayOk = true;
+    }
+  } catch {}
+
+  return { map, relayOk, activeRelayName: active.name, isFallbackDO: active.isFallbackDO };
+}
+
+async function allocateUniqueSlug(db: D1Database, preferred: string): Promise<string> {
+  const base = slugifyName(preferred, 'dev');
+  for (let i = 0; i < 8; i++) {
+    const cand = i === 0 ? base : `${base}-${randomHex(2)}`;
+    const exists = await db.prepare('SELECT id FROM devices WHERE slug = ?').bind(cand).first();
+    if (!exists) return cand;
+  }
+  return 'dev-' + randomHex(3);
+}
+
+// 1. List user devices merged with live online status + dedicated r-<slug> domain + LAN hint
+devicesRouter.get('/', requireAuth, async (c) => {
+  const user = c.get('user');
+  const origin = new URL(c.req.url).origin;
+  const rootDomain = c.env.ROOT_DOMAIN || 'b1uegrey.xyz';
+  const clientIp = c.req.header('cf-connecting-ip') || '';
+
+  const [dbRes, onlineRes, svcRes] = await Promise.all([
+    c.env.DB.prepare('SELECT * FROM devices WHERE user_id = ? ORDER BY updated_at DESC').bind(user.id).all<DeviceRow>(),
+    fetchOnlineMap(c.env, user.id, origin),
+    c.env.DB.prepare('SELECT device_id, COUNT(*) as cnt FROM device_services WHERE user_id = ? AND enabled = 1 GROUP BY device_id')
+      .bind(user.id)
+      .all<{ device_id: string; cnt: number }>(),
+  ]);
+
+  const svcCountMap = new Map<string, number>();
+  for (const s of svcRes.results || []) svcCountMap.set(s.device_id, s.cnt);
+
+  const devices = await Promise.all(
+    (dbRes.results || []).map(async (row) => {
+      let slug = row.slug;
+      if (!slug) {
+        slug = await allocateUniqueSlug(c.env.DB, row.name || row.hostname || row.id);
+        try {
+          await c.env.DB.prepare('UPDATE devices SET slug = ? WHERE id = ?').bind(slug, row.id).run();
+        } catch {}
+      }
+
+      const live = onlineRes.map.get(row.id);
+      let screens = [];
+      try {
+        screens = JSON.parse(row.screens_json || '[]');
+      } catch {}
+      if (live?.sysinfo?.screens) screens = live.sysinfo.screens;
+
+      let lanIps: string[] = [];
+      try {
+        lanIps = JSON.parse(row.lan_ips_json || '[]');
+      } catch {}
+      if (live?.sysinfo?.lan_ips?.length) lanIps = live.sysinfo.lan_ips;
+
+      const publicIp = live?.remote_addr || row.public_ip || '';
+      const sameLanHint = Boolean(clientIp && publicIp && clientIp === publicIp);
+
+      return {
+        id: row.id,
+        name: row.name,
+        slug,
+        domain: `r-${slug}.${rootDomain}`,
+        group_name: row.group_name || '默认分组',
+        remark: row.remark || '',
+        os: live?.sysinfo?.os || row.os,
+        arch: live?.sysinfo?.arch || row.arch,
+        hostname: live?.sysinfo?.hostname || row.hostname,
+        ip_local: live?.sysinfo?.ip_local || row.ip_local,
+        lan_ips: lanIps,
+        lan_port: live?.sysinfo?.lan_port || row.lan_port || 0,
+        ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
+        ip_public: publicIp,
+        same_lan_hint: sameLanHint,
+        has_display: live?.sysinfo?.has_display !== undefined ? live.sysinfo.has_display : row.has_display === 1,
+        has_ffmpeg: live?.sysinfo?.has_ffmpeg !== undefined ? live.sysinfo.has_ffmpeg : row.has_ffmpeg === 1,
+        screens,
+        cpu_cores: live?.sysinfo?.cpu_cores || 0,
+        agent_version: live?.sysinfo?.agent_version || row.agent_version,
+        service_count: svcCountMap.get(row.id) || 0,
+        online: Boolean(live),
+        via_edge_do: Boolean(live?.via_edge_do),
+        connected_at: live?.connected_at || 0,
+        last_seen_at: live?.last_seen || row.last_seen_at,
+        created_at: row.created_at,
+      };
+    })
+  );
+
+  devices.sort((a, b) => Number(b.online) - Number(a.online) || (b.last_seen_at || 0) - (a.last_seen_at || 0));
+
+  return c.json({
+    devices,
+    relay_ok: onlineRes.relayOk,
+    active_relay_name: onlineRes.activeRelayName,
+    is_fallback_do: onlineRes.isFallbackDO,
+  });
+});
+
+// 1b. Fetch a single device by its dedicated subdomain slug (for r-<slug>.b1uegrey.xyz)
+devicesRouter.get('/by-slug/:slug', requireAuth, async (c) => {
+  const user = c.get('user');
+  const slug = slugifyName(c.req.param('slug').replace(/^r-/, ''), '');
+  const row = await c.env.DB.prepare('SELECT * FROM devices WHERE slug = ? AND user_id = ?')
+    .bind(slug, user.id)
+    .first<DeviceRow>();
+  if (!row) return c.json({ error: '未找到该专属域名对应的设备' }, 404);
+
+  const origin = new URL(c.req.url).origin;
+  const onlineRes = await fetchOnlineMap(c.env, user.id, origin);
+  const live = onlineRes.map.get(row.id);
+
+  return c.json({
+    device: {
+      id: row.id,
+      name: row.name,
+      slug: row.slug,
+      os: live?.sysinfo?.os || row.os,
+      arch: live?.sysinfo?.arch || row.arch,
+      hostname: live?.sysinfo?.hostname || row.hostname,
+      ip_local: live?.sysinfo?.ip_local || row.ip_local,
+      ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
+      has_display: live?.sysinfo?.has_display !== undefined ? live.sysinfo.has_display : row.has_display === 1,
+      online: Boolean(live),
+      via_edge_do: Boolean(live?.via_edge_do),
+    },
+  });
+});
+
+// 2. Generate 15-minute pairing code + zero-local-file one-line install commands
+devicesRouter.post('/pair-code', requireAuth, async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => ({}));
+  const groupName = String(body.group_name || '默认分组').trim() || '默认分组';
+  const deviceSlug = body.slug ? slugifyName(String(body.slug).replace(/^r-/, ''), '') : '';
+  const asService = body.service !== false;
+  const code = generatePairCode();
+  const now = Date.now();
+  const expiresAt = now + 15 * 60 * 1000;
+
+  await c.env.DB.prepare(
+    'INSERT INTO pairing_codes (code, user_id, group_name, device_slug, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)'
+  )
+    .bind(code, user.id, groupName, deviceSlug, expiresAt, now)
+    .run();
+
+  const origin = new URL(c.req.url).origin;
+  const qs = `code=${code}${deviceSlug ? `&slug=${encodeURIComponent(deviceSlug)}` : ''}&service=${asService ? '1' : '0'}`;
+  const qsFg = `code=${code}${deviceSlug ? `&slug=${encodeURIComponent(deviceSlug)}` : ''}&service=0`;
+
+  return c.json({
+    code,
+    group_name: groupName,
+    expires_at: expiresAt,
+    control_url: origin,
+    commands: {
+      windows: `irm "${origin}/install.ps1?${qs}" | iex`,
+      macos: `curl -fsSL "${origin}/install.sh?${qs}" | bash`,
+      linux: `curl -fsSL "${origin}/install.sh?${qs}" | bash`,
+      windows_fg: `irm "${origin}/install.ps1?${qsFg}" | iex`,
+      unix_fg: `curl -fsSL "${origin}/install.sh?${qsFg}" | bash`,
+    },
+  });
+});
+
+// 3. Agent registers itself with pairing code
+devicesRouter.post('/register', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || !body.code) return c.json({ error: '缺少配对码 code' }, 400);
+
+  const code = String(body.code).trim().toUpperCase();
+  const now = Date.now();
+  const pairRow = await c.env.DB.prepare('SELECT * FROM pairing_codes WHERE code = ?').bind(code).first<{
+    code: string;
+    user_id: string;
+    group_name: string;
+    device_slug: string;
+    expires_at: number;
+    used_at: number;
+  }>();
+
+  if (!pairRow) return c.json({ error: '配对码不存在' }, 404);
+  if (pairRow.used_at > 0) return c.json({ error: '该配对码已被使用，请重新生成' }, 400);
+  if (pairRow.expires_at < now) return c.json({ error: '配对码已过期，请重新生成' }, 400);
+
+  const sysinfo: SysInfoPayload = body.sysinfo || {};
+  const deviceId = 'dev_' + randomHex(8);
+  const deviceSecret = 'sec_' + randomHex(24);
+  const secretHash = await sha256Hex(deviceSecret);
+  const name = String(body.name || sysinfo.hostname || '未命名设备').trim().slice(0, 64);
+  const preferredSlug = String(body.slug || pairRow.device_slug || name);
+  const slug = await allocateUniqueSlug(c.env.DB, preferredSlug);
+  const publicIp = c.req.header('cf-connecting-ip') || '';
+
+  await c.env.DB.batch([
+    c.env.DB.prepare('UPDATE pairing_codes SET used_at = ? WHERE code = ?').bind(now, code),
+    c.env.DB.prepare(
+      `INSERT INTO devices
+       (id, user_id, name, slug, group_name, remark, secret_hash, os, arch, hostname, ip_local, public_ip, lan_ips_json, lan_port, ssh_port, has_display, has_ffmpeg, screens_json, agent_version, last_seen_at, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).bind(
+      deviceId,
+      pairRow.user_id,
+      name,
+      slug,
+      pairRow.group_name || '默认分组',
+      secretHash,
+      sysinfo.os || '',
+      sysinfo.arch || '',
+      sysinfo.hostname || '',
+      sysinfo.ip_local || '',
+      publicIp,
+      JSON.stringify(sysinfo.lan_ips || []),
+      sysinfo.lan_port || 0,
+      sysinfo.ssh_port || 22,
+      sysinfo.has_display === false ? 0 : 1,
+      sysinfo.has_ffmpeg ? 1 : 0,
+      JSON.stringify(sysinfo.screens || []),
+      sysinfo.agent_version || '',
+      now,
+      now,
+      now
+    ),
+  ]);
+
+  const origin = new URL(c.req.url).origin;
+  const active = await getActiveRelayConfig(c.env, origin);
+
+  c.executionCtx.waitUntil(
+    dispatchUserWebhook(c.env, pairRow.user_id, 'pair', {
+      device_id: deviceId,
+      name,
+      slug,
+      domain: `r-${slug}.${c.env.ROOT_DOMAIN || 'b1uegrey.xyz'}`,
+      os: sysinfo.os || '',
+      ip_local: sysinfo.ip_local || '',
+      public_ip: publicIp,
+    })
+  );
+
+  return c.json({
+    device_id: deviceId,
+    device_secret: deviceSecret,
+    name,
+    slug,
+    relay_ws_url: active.wsUrl,
+  });
+});
+
+// 4. Agent exchanges device_id + device_secret for active relay node ticket + emergency DO fallback URL
+devicesRouter.post('/agent-ticket', async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || !body.device_id || !body.device_secret) {
+    return c.json({ error: '缺少 device_id 或 device_secret' }, 400);
+  }
+
+  const deviceId = String(body.device_id).trim();
+  const deviceSecret = String(body.device_secret).trim();
+  const row = await c.env.DB.prepare('SELECT * FROM devices WHERE id = ?').bind(deviceId).first<DeviceRow>();
+  if (!row) return c.json({ error: '设备不存在或已被解绑' }, 404);
+
+  const hash = await sha256Hex(deviceSecret);
+  if (hash !== row.secret_hash) return c.json({ error: '设备密钥校验失败' }, 401);
+
+  const now = Date.now();
+  const publicIp = c.req.header('cf-connecting-ip') || row.public_ip || '';
+  const sysinfo: SysInfoPayload | undefined = body.sysinfo;
+  if (sysinfo) {
+    await c.env.DB.prepare(
+      `UPDATE devices
+       SET os = ?, arch = ?, hostname = ?, ip_local = ?, public_ip = ?, lan_ips_json = ?, lan_port = ?, ssh_port = ?, has_display = ?, has_ffmpeg = ?, screens_json = ?, agent_version = ?, last_seen_at = ?, updated_at = ?
+       WHERE id = ?`
+    )
+      .bind(
+        sysinfo.os || row.os,
+        sysinfo.arch || row.arch,
+        sysinfo.hostname || row.hostname,
+        sysinfo.ip_local || row.ip_local,
+        publicIp,
+        JSON.stringify(sysinfo.lan_ips || []),
+        sysinfo.lan_port || row.lan_port || 0,
+        sysinfo.ssh_port || row.ssh_port || 22,
+        sysinfo.has_display === false ? 0 : 1,
+        sysinfo.has_ffmpeg ? 1 : 0,
+        JSON.stringify(sysinfo.screens || []),
+        sysinfo.agent_version || row.agent_version,
+        now,
+        now,
+        deviceId
+      )
+      .run();
+  } else {
+    await c.env.DB.prepare('UPDATE devices SET public_ip = ?, last_seen_at = ? WHERE id = ?').bind(publicIp, now, deviceId).run();
+  }
+
+  const origin = new URL(c.req.url).origin;
+  const active = await getActiveRelayConfig(c.env, origin);
+  const exp = Math.floor(now / 1000) + 12 * 3600;
+  const token = await signRelayTicket(
+    {
+      kind: 'agent',
+      device_id: row.id,
+      owner_id: row.user_id,
+      name: row.name,
+      exp,
+    },
+    active.relaySecret
+  );
+
+  return c.json({
+    token,
+    relay_ws_url: active.wsUrl,
+    fallback_ws_url: getEmergencyDOWsUrl(origin),
+    node_name: active.name,
+    expires_at: exp * 1000,
+  });
+});
+
+// 5. Resolve SSH target for `remote-agent ssh-proxy <r-slug.b1uegrey.xyz>` (supports SSO Bearer OR paired Agent auth)
+devicesRouter.get('/resolve-ssh', async (c) => {
+  let userId = '';
+
+  // Auth option 1: SSO JWT Bearer
+  const jwtSecret = c.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+  for (const tk of extractCandidateTokens(c)) {
+    try {
+      const p: any = await verify(tk, jwtSecret, 'HS256');
+      if (p && p.sub) {
+        userId = String(p.sub);
+        break;
+      }
+    } catch {}
+  }
+
+  // Auth option 2: Paired local Agent credentials (zero extra login on your own PC!)
+  if (!userId) {
+    const devId = c.req.header('X-Device-Id') || '';
+    const devSec = c.req.header('X-Device-Secret') || '';
+    if (devId && devSec) {
+      const caller = await c.env.DB.prepare('SELECT user_id, secret_hash FROM devices WHERE id = ?')
+        .bind(devId)
+        .first<{ user_id: string; secret_hash: string }>();
+      if (caller && (await sha256Hex(devSec)) === caller.secret_hash) {
+        userId = caller.user_id;
+      }
+    }
+  }
+
+  if (!userId) return c.json({ error: '未鉴权：请先在本机配对 remote-agent 或设置 CF_REMOTE_TOKEN' }, 401);
+
+  const hostRaw = (c.req.query('host') || '').trim().toLowerCase();
+  const rootDomain = (c.env.ROOT_DOMAIN || 'b1uegrey.xyz').toLowerCase();
+  let slug = hostRaw;
+  if (slug.endsWith('.' + rootDomain)) {
+    slug = slug.slice(0, -(rootDomain.length + 1));
+  }
+  slug = slug.replace(/^r-/, '');
+
+  const row = await c.env.DB.prepare('SELECT * FROM devices WHERE (slug = ? OR id = ?) AND user_id = ?')
+    .bind(slug, hostRaw, userId)
+    .first<DeviceRow>();
+  if (!row) return c.json({ error: `未找到设备: ${hostRaw}` }, 404);
+
+  const origin = new URL(c.req.url).origin;
+  const onlineRes = await fetchOnlineMap(c.env, userId, origin);
+  const live = onlineRes.map.get(row.id);
+
+  const active = await getActiveRelayConfig(c.env, origin);
+  const exp = Math.floor(Date.now() / 1000) + 300;
+  const token = await signRelayTicket(
+    {
+      kind: 'ssh_tcp',
+      device_id: row.id,
+      user_id: userId,
+      exp,
+    },
+    active.relaySecret
+  );
+
+  let lanIps: string[] = [];
+  try {
+    lanIps = JSON.parse(row.lan_ips_json || '[]');
+  } catch {}
+  if (live?.sysinfo?.lan_ips?.length) lanIps = live.sysinfo.lan_ips;
+
+  const useEdgeDo = Boolean(live?.via_edge_do) || active.isFallbackDO;
+  const wsUrl = useEdgeDo
+    ? `${origin.replace(/^http/, 'ws')}/api/edge-ws/ssh-tcp`
+    : `${active.wsUrl}/ws/ssh-tcp`;
+
+  return c.json({
+    device_id: row.id,
+    slug: row.slug,
+    lan_ips: lanIps,
+    lan_port: live?.sysinfo?.lan_port || row.lan_port || 0,
+    ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
+    ws_url: wsUrl,
+    token,
+  });
+});
+
+// 6. SSH Probe (connectivity + banner check before one-click SSH deploy)
+devicesRouter.post('/ssh-probe', requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => null);
+  if (!body || !body.host) return c.json({ error: '请填写主机地址' }, 400);
+
+  const origin = new URL(c.req.url).origin;
+  const active = await getActiveRelayConfig(c.env, origin);
+  if (active.isFallbackDO) {
+    return c.json({ error: '当前处于无 ECS 应急模式，无法从 ECS 发起直连 SSH 探测' }, 400);
+  }
+
+  try {
+    const res = await fetch(`${active.httpUrl}/internal/ssh-probe`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Relay-Secret': active.relaySecret,
+      },
+      body: JSON.stringify({
+        host: String(body.host).trim(),
+        port: parseInt(String(body.port || 22), 10) || 22,
+        timeout_ms: 4000,
+      }),
+    });
+    return c.json(await res.json());
+  } catch (e: any) {
+    return c.json({ open: false, error: e.message || '探测失败' }, 502);
+  }
+});
+
+// 7. One-click SSH Remote Deploy (streams SSE logs from ECS or LAN Jump-Host Agent; credentials NEVER stored!)
+devicesRouter.post('/ssh-deploy', requireAuth, async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => null);
+  if (!body || !body.host || !body.username) {
+    return c.json({ error: '请填写目标 IP/主机与 SSH 用户名' }, 400);
+  }
+  if (!body.password && !body.private_key) {
+    return c.json({ error: '请提供 SSH 密码或私钥' }, 400);
+  }
+
+  const origin = new URL(c.req.url).origin;
+  const active = await getActiveRelayConfig(c.env, origin);
+  if (active.isFallbackDO) {
+    return c.json({ error: '请先在「中继节点管理」启用至少一台在线 ECS 中继节点' }, 400);
+  }
+
+  // Generate 10-minute one-time pairing code automatically
+  const code = generatePairCode();
+  const now = Date.now();
+  const groupName = String(body.group_name || '默认分组').trim() || '默认分组';
+  const slug = body.slug ? slugifyName(String(body.slug).replace(/^r-/, ''), '') : '';
+  const deviceName = String(body.device_name || '').trim();
+  const autostart = body.autostart !== false;
+
+  await c.env.DB.prepare(
+    'INSERT INTO pairing_codes (code, user_id, group_name, device_slug, expires_at, used_at, created_at) VALUES (?, ?, ?, ?, ?, 0, ?)'
+  )
+    .bind(code, user.id, groupName, slug, now + 10 * 60 * 1000, now)
+    .run();
+
+  const qs = `code=${code}${deviceName ? `&name=${encodeURIComponent(deviceName)}` : ''}${slug ? `&slug=${encodeURIComponent(slug)}` : ''}&service=${autostart ? '1' : '0'}`;
+
+  const deployPayload = {
+    host: String(body.host).trim(),
+    port: parseInt(String(body.port || 22), 10) || 22,
+    username: String(body.username).trim(),
+    password: body.password ? String(body.password) : '',
+    private_key: body.private_key ? String(body.private_key) : '',
+    control_url: origin,
+    pair_code: code,
+    device_name: deviceName,
+    device_slug: slug,
+    autostart,
+    jump_device_id: body.jump_device_id ? String(body.jump_device_id).trim() : '',
+    install_sh_url: `${origin}/install.sh?${qs}`,
+    install_ps1_url: `${origin}/install.ps1?${qs}`,
+  };
+
+  c.executionCtx.waitUntil(
+    dispatchUserWebhook(c.env, user.id, 'ssh_deploy', {
+      target_host: deployPayload.host,
+      target_port: deployPayload.port,
+      jump_device_id: deployPayload.jump_device_id || 'ecs-direct',
+      user: user.username,
+    })
+  );
+
+  const upstream = await fetch(`${active.httpUrl}/internal/ssh-deploy`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Relay-Secret': active.relaySecret,
+    },
+    body: JSON.stringify(deployPayload),
+  });
+
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache',
+    },
+  });
+});
+
+// 8. Update device metadata (including custom dedicated subdomain slug & ssh_port)
+devicesRouter.patch('/:id', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+
+  const row = await c.env.DB.prepare('SELECT id FROM devices WHERE id = ? AND user_id = ?').bind(id, user.id).first();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const updates: string[] = [];
+  const params: any[] = [];
+  if (body.name !== undefined && String(body.name).trim()) {
+    updates.push('name = ?');
+    params.push(String(body.name).trim().slice(0, 64));
+  }
+  if (body.slug !== undefined && String(body.slug).trim()) {
+    const cleanSlug = slugifyName(String(body.slug).replace(/^r-/, ''), '');
+    if (!cleanSlug) return c.json({ error: '专属域名前缀格式无效' }, 400);
+    updates.push('slug = ?');
+    params.push(cleanSlug);
+  }
+  if (body.group_name !== undefined) {
+    updates.push('group_name = ?');
+    params.push(String(body.group_name).trim().slice(0, 32) || '默认分组');
+  }
+  if (body.remark !== undefined) {
+    updates.push('remark = ?');
+    params.push(String(body.remark).trim().slice(0, 200));
+  }
+  if (body.ssh_port !== undefined) {
+    const p = parseInt(String(body.ssh_port), 10);
+    if (p > 0 && p <= 65535) {
+      updates.push('ssh_port = ?');
+      params.push(p);
+    }
+  }
+
+  if (updates.length > 0) {
+    updates.push('updated_at = ?');
+    params.push(Date.now(), id, user.id);
+    try {
+      await c.env.DB.prepare(`UPDATE devices SET ${updates.join(', ')} WHERE id = ? AND user_id = ?`).bind(...params).run();
+    } catch (e: any) {
+      if (String(e.message).includes('UNIQUE')) {
+        return c.json({ error: '该专属域名前缀已被其他设备占用' }, 409);
+      }
+      throw e;
+    }
+  }
+  return c.json({ success: true });
+});
+
+// 9. Delete device
+devicesRouter.delete('/:id', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  await c.env.DB.batch([
+    c.env.DB.prepare('DELETE FROM device_services WHERE device_id = ? AND user_id = ?').bind(id, user.id),
+    c.env.DB.prepare('DELETE FROM devices WHERE id = ? AND user_id = ?').bind(id, user.id),
+  ]);
+  return c.json({ success: true });
+});
+
+// 10. Create remote session ticket (automatically routes to active ECS Relay or CF Edge DO fallback!)
+devicesRouter.post('/:id/connect', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const mode = body.mode === 'terminal' ? 'terminal' : body.mode === 'ssh' ? 'ssh' : 'full';
+
+  const row = await c.env.DB.prepare('SELECT * FROM devices WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first<DeviceRow>();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const origin = new URL(c.req.url).origin;
+  const [active, onlineRes] = await Promise.all([
+    getActiveRelayConfig(c.env, origin),
+    fetchOnlineMap(c.env, user.id, origin),
+  ]);
+  const live = onlineRes.map.get(row.id);
+
+  const sessionId = 'ses_' + randomHex(8);
+  const iceServers = await buildICEServers(user.id, active.turnHost, active.turnPort, active.turnSecret, 3600);
+  const exp = Math.floor(Date.now() / 1000) + 300;
+
+  const token = await signRelayTicket(
+    {
+      kind: 'client',
+      session_id: sessionId,
+      device_id: row.id,
+      user_id: user.id,
+      mode,
+      ice_servers: iceServers,
+      exp,
+    },
+    active.relaySecret
+  );
+
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '';
+  try {
+    await c.env.DB.prepare(
+      'INSERT INTO audit_logs (id, user_id, device_id, action, mode, client_ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind('aud_' + randomHex(6), user.id, row.id, 'connect', mode, ip, Date.now())
+      .run();
+  } catch {}
+
+  c.executionCtx.waitUntil(
+    dispatchUserWebhook(c.env, user.id, 'connect', {
+      device_id: row.id,
+      device_name: row.name,
+      mode,
+      client_ip: ip,
+      user: user.username,
+    })
+  );
+
+  const useEdgeDo = Boolean(live?.via_edge_do) || active.isFallbackDO;
+  const relayWsUrl = useEdgeDo ? getEmergencyDOClientWsUrl(origin) : active.wsUrl;
+
+  return c.json({
+    session_id: sessionId,
+    relay_ws_url: relayWsUrl,
+    via_edge_do: useEdgeDo,
+    token,
+    ice_servers: iceServers,
+    mode,
+    device: {
+      id: row.id,
+      name: row.name,
+      slug: row.slug || '',
+      os: row.os,
+      arch: row.arch,
+      hostname: row.hostname,
+      ssh_port: row.ssh_port || 22,
+      has_display: row.has_display === 1,
+    },
+  });
+});
+
+// 11. Audit logs
+devicesRouter.get('/audit', requireAuth, async (c) => {
+  const user = c.get('user');
+  const res = await c.env.DB.prepare(
+    `SELECT a.*, d.name as device_name
+     FROM audit_logs a
+     LEFT JOIN devices d ON a.device_id = d.id
+     WHERE a.user_id = ?
+     ORDER BY a.created_at DESC
+     LIMIT 30`
+  )
+    .bind(user.id)
+    .all();
+  return c.json({ logs: res.results || [] });
+});

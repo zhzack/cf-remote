@@ -1,0 +1,466 @@
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  Monitor,
+  Shield,
+  LogOut,
+  History,
+  Laptop,
+  ArrowUpRight,
+  Globe,
+  Server,
+  Lock,
+  Terminal,
+  Copy,
+  Check,
+} from 'lucide-react';
+import { fetchApi } from './api';
+import { AuditLogItem, ConnectTicketResponse, DeviceItem, UserSession } from './types';
+import { DeviceList } from './components/DeviceList';
+import { PairDeviceModal } from './components/PairDeviceModal';
+import { RemoteDesktop } from './components/RemoteDesktop';
+import { ServicesPanel } from './components/ServicesPanel';
+import { RelayNodesPanel } from './components/RelayNodesPanel';
+
+function detectDedicatedDeviceSlug(): string | null {
+  if (typeof window === 'undefined') return null;
+  const host = window.location.hostname.toLowerCase();
+  const match = host.match(/^r-([a-z0-9-]+)\./);
+  if (match) return match[1];
+  const pathMatch = window.location.pathname.match(/^\/r\/([a-z0-9-]+)/);
+  if (pathMatch) return pathMatch[1];
+  return null;
+}
+
+export default function App() {
+  const [user, setUser] = useState<UserSession | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [ssoUrl, setSsoUrl] = useState('https://auth.b1uegrey.xyz');
+  const [isLocalDev, setIsLocalDev] = useState(false);
+
+  const [tab, setTab] = useState<'devices' | 'services' | 'relays' | 'audit'>('devices');
+  const [selectedServiceDeviceId, setSelectedServiceDeviceId] = useState<string>('');
+  const [devices, setDevices] = useState<DeviceItem[]>([]);
+  const [relayOk, setRelayOk] = useState(false);
+  const [activeRelayName, setActiveRelayName] = useState('');
+  const [isFallbackDO, setIsFallbackDO] = useState(false);
+  const [loadingDevices, setLoadingDevices] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
+  const [pairOpen, setPairOpen] = useState(false);
+  const [activeTicket, setActiveTicket] = useState<ConnectTicketResponse | null>(null);
+  const [toast, setToast] = useState('');
+
+  // Dedicated r-<slug>.b1uegrey.xyz portal state
+  const dedicatedSlug = detectDedicatedDeviceSlug();
+  const [dedicatedDevice, setDedicatedDevice] = useState<any>(null);
+  const [copiedSshCfg, setCopiedSshCfg] = useState(false);
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(''), 3200);
+  };
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ssoToken = params.get('sso_token');
+    if (ssoToken) {
+      sessionStorage.setItem('sso_token', ssoToken);
+      params.delete('sso_token');
+      const nextUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, []);
+
+  const checkAuth = useCallback(async () => {
+    setAuthLoading(true);
+    try {
+      const status = await fetchApi<{ isLocal: boolean; ssoAuthUrl: string }>('/api/auth/status');
+      setIsLocalDev(status.isLocal);
+      setSsoUrl(status.ssoAuthUrl);
+      const me = await fetchApi<{ user: UserSession }>('/api/auth/me');
+      setUser(me.user);
+    } catch {
+      setUser(null);
+    } finally {
+      setAuthLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    checkAuth();
+    const onUnauth = () => setUser(null);
+    window.addEventListener('auth:unauthorized', onUnauth);
+    return () => window.removeEventListener('auth:unauthorized', onUnauth);
+  }, [checkAuth]);
+
+  const loadDevices = useCallback(async () => {
+    if (!user) return;
+    setLoadingDevices(true);
+    try {
+      const res = await fetchApi<{
+        devices: DeviceItem[];
+        relay_ok: boolean;
+        active_relay_name: string;
+        is_fallback_do: boolean;
+      }>('/api/devices');
+      setDevices(res.devices || []);
+      setRelayOk(Boolean(res.relay_ok));
+      setActiveRelayName(res.active_relay_name || '');
+      setIsFallbackDO(Boolean(res.is_fallback_do));
+    } catch (e: any) {
+      showToast(e.message || '加载设备列表失败');
+    } finally {
+      setLoadingDevices(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    if (dedicatedSlug) {
+      fetchApi<{ device: any }>(`/api/devices/by-slug/${encodeURIComponent(dedicatedSlug)}`)
+        .then((r) => setDedicatedDevice(r.device))
+        .catch((e) => showToast(e.message));
+      return;
+    }
+    loadDevices();
+    const timer = window.setInterval(loadDevices, 12000);
+    return () => window.clearInterval(timer);
+  }, [user, dedicatedSlug, loadDevices]);
+
+  useEffect(() => {
+    if (user && tab === 'audit') {
+      fetchApi<{ logs: AuditLogItem[] }>('/api/devices/audit')
+        .then((r) => setAuditLogs(r.logs || []))
+        .catch(() => {});
+    }
+  }, [user, tab]);
+
+  const handleLocalLogin = async () => {
+    try {
+      const res = await fetchApi<{ user: UserSession; token: string }>('/api/auth/login', {
+        method: 'POST',
+        body: JSON.stringify({ username: 'admin', nickname: '本地管理员' }),
+      });
+      if (res.token) sessionStorage.setItem('sso_token', res.token);
+      setUser(res.user);
+    } catch (e: any) {
+      showToast(e.message || '登录失败');
+    }
+  };
+
+  const handleLogout = async () => {
+    await fetchApi('/api/auth/logout', { method: 'POST' }).catch(() => {});
+    sessionStorage.removeItem('sso_token');
+    setUser(null);
+  };
+
+  const handleConnect = async (device: { id: string }, mode: 'full' | 'terminal' | 'ssh') => {
+    try {
+      const ticket = await fetchApi<ConnectTicketResponse>(`/api/devices/${device.id}/connect`, {
+        method: 'POST',
+        body: JSON.stringify({ mode }),
+      });
+      setActiveTicket(ticket);
+    } catch (e: any) {
+      showToast(e.message || '建立会话失败');
+    }
+  };
+
+  const handleUpdateDevice = async (
+    id: string,
+    patch: { name?: string; slug?: string; group_name?: string; remark?: string; ssh_port?: number }
+  ) => {
+    await fetchApi(`/api/devices/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    await loadDevices();
+    showToast('设备信息已更新');
+  };
+
+  const handleDeleteDevice = async (id: string) => {
+    await fetchApi(`/api/devices/${id}`, { method: 'DELETE' });
+    await loadDevices();
+    showToast('设备已移除');
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#090d16] text-slate-400 gap-3">
+        <div className="w-5 h-5 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+        <span className="text-sm">正在验证身份...</span>
+      </div>
+    );
+  }
+
+  if (!user) {
+    const loginRedirect = `${ssoUrl}?redirect=${encodeURIComponent(window.location.href)}`;
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#090d16] p-4">
+        <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0f1624] p-7 text-center shadow-2xl space-y-5">
+          <div className="w-12 h-12 rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center mx-auto">
+            <Monitor className="w-6 h-6" />
+          </div>
+          <div>
+            <h1 className="text-xl font-bold text-white">CF-Remote</h1>
+            <p className="text-xs text-slate-400 mt-1.5">
+              跨平台远程桌面 · 专属域名 SSH · 内网服务映射 · 局域网自动直连
+            </p>
+          </div>
+
+          <a
+            href={loginRedirect}
+            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-medium transition"
+          >
+            前往统一认证中心登录
+            <ArrowUpRight className="w-4 h-4" />
+          </a>
+
+          {isLocalDev && (
+            <button
+              onClick={handleLocalLogin}
+              className="w-full py-2.5 px-4 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-sm transition"
+            >
+              本地开发一键登录 (admin)
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Dedicated Device Portal view when visited via https://r-<slug>.b1uegrey.xyz
+  if (dedicatedSlug && !activeTicket) {
+    const sshCfgSnippet = `Host r-*.b1uegrey.xyz\n  ProxyCommand remote-agent ssh-proxy %h %p`;
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#090d16] p-4">
+        <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-[#0f1624] p-6 shadow-2xl space-y-5">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="text-xs font-mono text-sky-400">r-{dedicatedSlug}.b1uegrey.xyz</div>
+              <h2 className="text-lg font-bold text-white mt-0.5">
+                {dedicatedDevice ? dedicatedDevice.name : '正在加载设备...'}
+              </h2>
+            </div>
+            {dedicatedDevice && (
+              <span
+                className={`px-2.5 py-1 rounded-full text-xs ${
+                  dedicatedDevice.online ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {dedicatedDevice.online ? '在线' : '离线'}
+              </span>
+            )}
+          </div>
+
+          {dedicatedDevice && (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <button
+                  disabled={!dedicatedDevice.online}
+                  onClick={() => handleConnect(dedicatedDevice, 'ssh')}
+                  className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                >
+                  <Lock className="w-4 h-4" />
+                  网页 SSH 密码终端
+                </button>
+                <button
+                  disabled={!dedicatedDevice.online}
+                  onClick={() => handleConnect(dedicatedDevice, 'terminal')}
+                  className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-100 text-xs font-semibold border border-slate-700 transition"
+                >
+                  <Terminal className="w-4 h-4" />
+                  免密本地终端
+                </button>
+                {dedicatedDevice.has_display && (
+                  <button
+                    disabled={!dedicatedDevice.online}
+                    onClick={() => handleConnect(dedicatedDevice, 'full')}
+                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                  >
+                    <Monitor className="w-4 h-4" />
+                    远程桌面
+                  </button>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-xs text-slate-300">
+                  <span>本机命令行 / VS Code Remote-SSH 直连（同局域网自动走内网满速）</span>
+                  <button
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(sshCfgSnippet);
+                      setCopiedSshCfg(true);
+                      setTimeout(() => setCopiedSshCfg(false), 1800);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[11px]"
+                  >
+                    {copiedSshCfg ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    复制 ~/.ssh/config
+                  </button>
+                </div>
+                <pre className="text-[11px] font-mono text-emerald-300 whitespace-pre-wrap">{sshCfgSnippet}</pre>
+                <div className="text-[11px] font-mono text-slate-400">
+                  配置一次后，任意终端直接运行：<code className="text-sky-300">ssh root@r-{dedicatedSlug}.b1uegrey.xyz</code>
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="text-center">
+            <a href="https://remote.b1uegrey.xyz" className="text-xs text-slate-400 hover:text-sky-300 transition">
+              前往完整控制台 → remote.b1uegrey.xyz
+            </a>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#090d16] text-slate-100">
+      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b111e]/90 backdrop-blur">
+        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center">
+              <Monitor className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-sm font-semibold text-white leading-tight">CF-Remote</div>
+              <div className="text-[11px] text-slate-400 hidden sm:block">
+                局域网直连 · WebRTC P2P · 专属 SSH · 子服务映射
+              </div>
+            </div>
+          </div>
+
+          <nav className="flex items-center gap-1 overflow-x-auto">
+            {(
+              [
+                { id: 'devices', label: '设备管理', icon: Laptop },
+                { id: 'services', label: '子服务域名', icon: Globe },
+                { id: 'relays', label: '中继与设置', icon: Server },
+                { id: 'audit', label: '连接审计', icon: History },
+              ] as const
+            ).map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => setTab(item.id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 transition ${
+                    tab === item.id ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="hidden md:flex items-center gap-1.5 text-xs text-slate-300">
+              <Shield className="w-3.5 h-3.5 text-sky-400" />
+              <span>{user.nickname || user.username}</span>
+            </div>
+            <button
+              onClick={handleLogout}
+              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition"
+              title="退出登录"
+            >
+              <LogOut className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+        {tab === 'devices' && (
+          <DeviceList
+            devices={devices}
+            relayOk={relayOk}
+            activeRelayName={activeRelayName}
+            isFallbackDO={isFallbackDO}
+            loading={loadingDevices}
+            onRefresh={loadDevices}
+            onAddDevice={() => setPairOpen(true)}
+            onConnect={handleConnect}
+            onOpenServices={(devId) => {
+              setSelectedServiceDeviceId(devId);
+              setTab('services');
+            }}
+            onUpdateDevice={handleUpdateDevice}
+            onDeleteDevice={handleDeleteDevice}
+          />
+        )}
+
+        {tab === 'services' && (
+          <ServicesPanel devices={devices} preselectedDeviceId={selectedServiceDeviceId} onToast={showToast} />
+        )}
+
+        {tab === 'relays' && <RelayNodesPanel onToast={showToast} />}
+
+        {tab === 'audit' && (
+          <div className="rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-800 text-sm font-medium text-slate-200">
+              最近 30 条远程连接记录
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
+                  <tr>
+                    <th className="px-4 py-2.5">时间</th>
+                    <th className="px-4 py-2.5">目标设备</th>
+                    <th className="px-4 py-2.5">模式</th>
+                    <th className="px-4 py-2.5">来源 IP</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {auditLogs.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                        暂无连接记录
+                      </td>
+                    </tr>
+                  ) : (
+                    auditLogs.map((l) => (
+                      <tr key={l.id} className="hover:bg-slate-800/30">
+                        <td className="px-4 py-2.5 font-mono text-slate-400">
+                          {new Date(l.created_at).toLocaleString()}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-200">{l.device_name || l.device_id}</td>
+                        <td className="px-4 py-2.5">
+                          <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
+                            {l.mode === 'ssh' ? 'SSH 密码终端' : l.mode === 'terminal' ? '远程终端' : '远程桌面'}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-slate-400">{l.client_ip || '-'}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </main>
+
+      <PairDeviceModal
+        open={pairOpen}
+        devices={devices}
+        onClose={() => {
+          setPairOpen(false);
+          loadDevices();
+        }}
+        onDeployed={() => loadDevices()}
+      />
+
+      {activeTicket && <RemoteDesktop ticket={activeTicket} onExit={() => setActiveTicket(null)} />}
+
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-xs text-slate-100 shadow-2xl">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

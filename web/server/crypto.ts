@@ -1,0 +1,107 @@
+const encoder = new TextEncoder();
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  for (let i = 0; i < bytes.length; i++) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+export async function sha256Hex(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', encoder.encode(input));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function randomHex(byteLen: number): string {
+  const bytes = new Uint8Array(byteLen);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+export function generatePairCode(): string {
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < 6; i++) {
+    out += alphabet[bytes[i] % alphabet.length];
+  }
+  return out;
+}
+
+export async function signRelayTicket(payload: Record<string, unknown>, secret: string): Promise<string> {
+  const payloadBytes = encoder.encode(JSON.stringify(payload));
+  const payloadB64 = bytesToBase64Url(payloadBytes);
+
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(payloadB64));
+  const sigB64 = bytesToBase64Url(new Uint8Array(sig));
+  return `${payloadB64}.${sigB64}`;
+}
+
+export interface ICEServerConfig {
+  urls: string[];
+  username?: string;
+  credential?: string;
+}
+
+export async function buildICEServers(
+  identity: string,
+  turnHost: string | undefined,
+  turnPort: string | undefined,
+  turnSecret: string | undefined,
+  ttlSeconds = 3600
+): Promise<ICEServerConfig[]> {
+  const servers: ICEServerConfig[] = [];
+
+  if (turnHost && turnSecret) {
+    const port = turnPort || '3478';
+    const expiry = Math.floor(Date.now() / 1000) + ttlSeconds;
+    const username = `${expiry}:${identity}`;
+
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(turnSecret),
+      { name: 'HMAC', hash: 'SHA-1' },
+      false,
+      ['sign']
+    );
+    const mac = await crypto.subtle.sign('HMAC', key, encoder.encode(username));
+    const credential = bytesToBase64(new Uint8Array(mac));
+
+    servers.push({
+      urls: [`stun:${turnHost}:${port}`],
+    });
+    servers.push({
+      urls: [`turn:${turnHost}:${port}?transport=udp`, `turn:${turnHost}:${port}?transport=tcp`],
+      username,
+      credential,
+    });
+  }
+
+  // Public domestic & global STUN fallbacks for P2P hole-punching
+  servers.push({
+    urls: ['stun:stun.miwifi.com:3478', 'stun:stun.qq.com:3478', 'stun:stun.l.google.com:19302'],
+  });
+
+  return servers;
+}

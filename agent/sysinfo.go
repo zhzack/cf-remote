@@ -1,0 +1,82 @@
+package main
+
+import (
+	"net"
+	"os"
+	"os/exec"
+	"runtime"
+	"time"
+)
+
+func DetectLocalIP() string {
+	conn, err := net.Dial("udp", "223.5.5.5:53")
+	if err == nil {
+		defer conn.Close()
+		if addr, ok := conn.LocalAddr().(*net.UDPAddr); ok {
+			return addr.IP.String()
+		}
+	}
+	ips := DetectAllLANIPs()
+	if len(ips) > 0 {
+		return ips[0]
+	}
+	return "127.0.0.1"
+}
+
+func DetectAllLANIPs() []string {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	out := make([]string, 0, 4)
+	for _, a := range addrs {
+		ipNet, ok := a.(*net.IPNet)
+		if !ok || ipNet.IP.IsLoopback() || ipNet.IP.IsLinkLocalUnicast() {
+			continue
+		}
+		v4 := ipNet.IP.To4()
+		if v4 == nil {
+			continue
+		}
+		s := v4.String()
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func DetectLocalSSHPort() int {
+	c, err := net.DialTimeout("tcp", "127.0.0.1:22", 300*time.Millisecond)
+	if err == nil {
+		_ = c.Close()
+		return 22
+	}
+	return 22
+}
+
+func HasFFmpeg() bool {
+	_, err := exec.LookPath("ffmpeg")
+	return err == nil
+}
+
+func CollectSysInfo() SysInfo {
+	host, _ := os.Hostname()
+	screens := ListDisplays()
+	return SysInfo{
+		Hostname:     host,
+		OS:           runtime.GOOS,
+		Arch:         runtime.GOARCH,
+		CPUCores:     runtime.NumCPU(),
+		IPLocal:      DetectLocalIP(),
+		LANIPs:       DetectAllLANIPs(),
+		LANPort:      GetLANServerPort(),
+		SSHPort:      DetectLocalSSHPort(),
+		HasDisplay:   len(screens) > 0,
+		Screens:      screens,
+		HasFFmpeg:    HasFFmpeg(),
+		AgentVersion: AgentVersion,
+	}
+}

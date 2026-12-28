@@ -1,0 +1,76 @@
+package main
+
+import (
+	"crypto/hmac"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/pion/turn/v3"
+)
+
+type Ticket struct {
+	Kind       string      `json:"kind"` // "agent" | "client"
+	DeviceID   string      `json:"device_id"`
+	OwnerID    string      `json:"owner_id,omitempty"`
+	UserID     string      `json:"user_id,omitempty"`
+	SessionID  string      `json:"session_id,omitempty"`
+	Name       string      `json:"name,omitempty"`
+	Mode       string      `json:"mode,omitempty"` // "full" | "terminal"
+	ICEServers interface{} `json:"ice_servers,omitempty"`
+	Exp        int64       `json:"exp"`
+}
+
+func VerifyTicket(token string, secret string) (*Ticket, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 {
+		return nil, errors.New("invalid token format")
+	}
+	payloadB64, sigB64 := parts[0], parts[1]
+
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(payloadB64))
+	expectedSig := mac.Sum(nil)
+
+	gotSig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	if err != nil {
+		return nil, errors.New("invalid signature encoding")
+	}
+	if !hmac.Equal(expectedSig, gotSig) {
+		return nil, errors.New("invalid token signature")
+	}
+
+	raw, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	if err != nil {
+		return nil, errors.New("invalid payload encoding")
+	}
+
+	var t Ticket
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return nil, errors.New("invalid payload json")
+	}
+	if t.Exp <= time.Now().Unix() {
+		return nil, errors.New("token expired")
+	}
+	return &t, nil
+}
+
+func ValidateTURNCredential(username, realm, turnSecret string) ([]byte, bool) {
+	parts := strings.SplitN(username, ":", 2)
+	if len(parts) != 2 {
+		return nil, false
+	}
+	exp, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || exp <= time.Now().Unix() {
+		return nil, false
+	}
+	mac := hmac.New(sha1.New, []byte(turnSecret))
+	mac.Write([]byte(username))
+	expectedPassword := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	return turn.GenerateAuthKey(username, realm, expectedPassword), true
+}

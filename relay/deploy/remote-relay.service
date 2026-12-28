@@ -1,0 +1,17 @@
+[Unit]
+Description=Remote Control Signaling & TURN Relay Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/remote-relay
+EnvironmentFile=/opt/remote-relay/relay.env
+ExecStart=/opt/remote-relay/remote-relay
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target
