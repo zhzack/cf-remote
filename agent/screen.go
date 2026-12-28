@@ -349,17 +349,19 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 
 	args = append(args,
 		"-vf", fmt.Sprintf("scale=%d:%d,format=yuv420p", outW, outH),
+		"-pix_fmt", "yuv420p",
 		"-c:v", "libx264",
 		"-preset", "ultrafast",
 		"-tune", "zerolatency",
 		"-profile:v", "baseline",
 		"-level", "4.2",
-		"-g", strconv.Itoa(cfg.FPS*2),
+		"-g", strconv.Itoa(cfg.FPS),
 		"-keyint_min", strconv.Itoa(cfg.FPS),
+		"-sc_threshold", "0",
 		"-b:v", bitrate,
 		"-maxrate", bitrate,
 		"-bufsize", bitrate,
-		"-x264-params", "repeat-headers=1",
+		"-x264-params", "repeat-headers=1:slices=1:sliced-threads=0:bframes=0:annexb=1",
 		"-f", "h264",
 		"pipe:1",
 	)
@@ -386,10 +388,11 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 	vs.notifyInfo("h264", outW, outH, cfg.FPS)
 	frameDur := time.Second / time.Duration(cfg.FPS)
 
-	// Parse H.264 Annex-B NALUs and group SPS/PPS/IDR/slice per frame
-	buf := make([]byte, 64*1024)
+	// Parse H.264 Annex-B NALUs (single slice per frame) and emit clean SPS+PPS+IDR / P-frame samples
+	buf := make([]byte, 128*1024)
 	var acc []byte
 	var frameBuf bytes.Buffer
+	gotIDR := false
 
 	flushFrame := func() error {
 		if frameBuf.Len() == 0 {
@@ -412,16 +415,34 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 				if start < 0 {
 					break
 				}
-				next := findStartCode(acc, start+4)
+				next := findStartCode(acc, start+3)
 				if next < 0 {
 					break
 				}
 				nalu := acc[start:next]
 				acc = acc[next:]
 				nalType := naluType(nalu)
-				frameBuf.Write(nalu)
-				// Slice (1) or IDR (5) ends a frame
-				if nalType == 1 || nalType == 5 {
+				if nalType == 6 || nalType == 9 {
+					continue // skip SEI / AUD
+				}
+				if nalType == 7 || nalType == 8 {
+					frameBuf.Write(nalu)
+					continue
+				}
+				if nalType == 5 {
+					gotIDR = true
+					frameBuf.Write(nalu)
+					if err := flushFrame(); err != nil {
+						return err
+					}
+					continue
+				}
+				if nalType == 1 {
+					if !gotIDR {
+						frameBuf.Reset()
+						continue
+					}
+					frameBuf.Write(nalu)
 					if err := flushFrame(); err != nil {
 						return err
 					}

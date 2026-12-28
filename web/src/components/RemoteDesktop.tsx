@@ -841,28 +841,30 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           </p>
 
           <div className="space-y-2">
-            <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-sky-300 font-medium">
-                <span>Windows / Ubuntu 原生远程桌面 (RDP 3389)</span>
-                <button
-                  onClick={() => copyCmd('rdp', `remote-agent tcp-proxy ${deviceHost} 3389 -L 13389`)}
-                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
-                >
-                  {copiedKey === 'rdp' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                  复制
-                </button>
+            {ticket.device.os !== 'darwin' && (
+              <div className="rounded-lg border border-sky-500/30 bg-slate-950/80 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-sky-300 font-medium">
+                  <span>Windows / Linux 原生远程桌面 (RDP 3389)</span>
+                  <button
+                    onClick={() => copyCmd('rdp', `remote-agent tcp-proxy ${deviceHost} 3389 -L 13389`)}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                  >
+                    {copiedKey === 'rdp' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    复制
+                  </button>
+                </div>
+                <div className="font-mono text-[11px] text-emerald-300 break-all">
+                  remote-agent tcp-proxy {deviceHost} 3389 -L 13389
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  启动后用 Windows 自带 <code className="text-slate-300">mstsc /v:127.0.0.1:13389</code> 连接（丝滑原生 RDP，支持声音/多屏/剪贴板）
+                </div>
               </div>
-              <div className="font-mono text-[11px] text-emerald-300 break-all">
-                remote-agent tcp-proxy {deviceHost} 3389 -L 13389
-              </div>
-              <div className="text-[10px] text-slate-500">
-                启动后用 Windows 自带 mstsc 或 Microsoft Remote Desktop 连接 <code className="text-slate-300">127.0.0.1:13389</code>
-              </div>
-            </div>
+            )}
 
             <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] text-violet-300 font-medium">
-                <span>macOS 屏幕共享 / Linux VNC (5900)</span>
+                <span>macOS 屏幕共享 / VNC (5900)</span>
                 <button
                   onClick={() => copyCmd('vnc', `remote-agent tcp-proxy ${deviceHost} 5900 -L 15900`)}
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
@@ -875,7 +877,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
                 remote-agent tcp-proxy {deviceHost} 5900 -L 15900
               </div>
               <div className="text-[10px] text-slate-500">
-                启动后用 macOS 屏幕共享 / RealVNC 连接 <code className="text-slate-300">vnc://127.0.0.1:15900</code>（支持无头/锁屏）
+                启动后用 macOS 屏幕共享 / RealVNC 连接 <code className="text-slate-300">vnc://127.0.0.1:15900</code>（也可在设备列表直接点「原生VNC」免客户端网页直连）
               </div>
             </div>
           </div>

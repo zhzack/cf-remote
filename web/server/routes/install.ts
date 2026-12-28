@@ -197,6 +197,15 @@ Stop-Process -Name "remote-agent" -Force -ErrorAction SilentlyContinue
 Move-Item -Path $TmpPath -Destination $BinPath -Force
 Write-Host "[cf-remote] Installed to $BinPath" -ForegroundColor Green
 
+# Ensure InstallDir is in User PATH so 'remote-agent tcp-proxy / ssh-proxy' works directly in any terminal
+$UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+if (-not ($UserPath -split ';' | Where-Object { $_ -ieq $InstallDir })) {
+  $NextPath = if ($UserPath) { "$UserPath;$InstallDir" } else { $InstallDir }
+  [Environment]::SetEnvironmentVariable("Path", $NextPath, "User")
+  $env:Path = "$env:Path;$InstallDir"
+  Write-Host "[cf-remote] Added $InstallDir to User PATH" -ForegroundColor Green
+}
+
 if ($PairCode) {
   Write-Host "[cf-remote] Pairing with code $PairCode ..." -ForegroundColor Cyan
   & $BinPath -control $ControlUrl -pair $PairCode -pair-only ${name ? `-name "${name}"` : ''} ${slug ? `-slug "${slug}"` : ''}
