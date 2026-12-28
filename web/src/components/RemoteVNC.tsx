@@ -1,0 +1,475 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Maximize2,
+  Minimize2,
+  Unlock,
+  Crosshair,
+  Sliders,
+  KeyRound,
+  RefreshCw,
+  Clipboard,
+  Send,
+  X,
+  Monitor,
+} from 'lucide-react';
+// @ts-ignore - @novnc/novnc v1.7+ exports ./core/rfb.js as default root entry
+import RFB from '@novnc/novnc';
+import { VNCTicketResponse } from '../types';
+
+interface Props {
+  ticket: VNCTicketResponse;
+  onChangePort: (port: number) => void;
+  onExit: () => void;
+}
+
+export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => {
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const screenRef = useRef<HTMLDivElement | null>(null);
+  const rfbRef = useRef<any>(null);
+
+  const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting');
+  const [statusMsg, setStatusMsg] = useState('正在通过 WSS 隧道连接系统原生 VNC...');
+  const [desktopName, setDesktopName] = useState(ticket.device.name);
+
+  // Credentials prompt (supports Apple ARD username+password & standard VNC password)
+  const [needCreds, setNeedCreds] = useState(false);
+  const [needUsername, setNeedUsername] = useState(ticket.device.os === 'darwin');
+  const [username, setUsername] = useState(ticket.device.os === 'darwin' ? 'greyblue' : '');
+  const [password, setPassword] = useState('');
+
+  // Controls
+  const [viewOnly, setViewOnly] = useState(false);
+  const viewOnlyRef = useRef(false);
+  viewOnlyRef.current = viewOnly;
+
+  const [scaleViewport, setScaleViewport] = useState(true);
+  const [qualityLevel, setQualityLevel] = useState(6);
+  const [compressionLevel, setCompressionLevel] = useState(2);
+  const [portInput, setPortInput] = useState(ticket.port || 5900);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showClipboard, setShowClipboard] = useState(false);
+  const [clipText, setClipText] = useState('');
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  const toggleViewOnly = (force?: boolean) => {
+    const next = force !== undefined ? force : !viewOnlyRef.current;
+    setViewOnly(next);
+    if (rfbRef.current) {
+      rfbRef.current.viewOnly = next;
+      if (next) {
+        rfbRef.current.blur();
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+          setIsFullscreen(false);
+        }
+      } else {
+        rfbRef.current.focus();
+      }
+    }
+  };
+
+  // Global Ctrl+Alt+Q hotkey to release / recapture VNC control
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.altKey && (e.code === 'KeyQ' || e.key.toLowerCase() === 'q')) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleViewOnly();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, []);
+
+  useEffect(() => {
+    if (!screenRef.current) return;
+    setStatus('connecting');
+    setStatusMsg(`正在连接 ${ticket.device.name} 系统原生 VNC (:${ticket.port})...`);
+    setNeedCreds(false);
+
+    let rfb: any = null;
+    try {
+      rfb = new RFB(screenRef.current, ticket.ws_url, {
+        wsProtocols: [],
+      });
+      rfb.scaleViewport = scaleViewport;
+      rfb.resizeSession = false;
+      rfb.viewOnly = false;
+      rfb.qualityLevel = qualityLevel;
+      rfb.compressionLevel = compressionLevel;
+      rfb.showDotCursor = true;
+      rfbRef.current = rfb;
+
+      rfb.addEventListener('connect', () => {
+        setStatus('connected');
+        setStatusMsg('已连接系统原生 VNC');
+        setNeedCreds(false);
+        rfb.focus();
+      });
+
+      rfb.addEventListener('disconnect', (e: any) => {
+        setStatus('disconnected');
+        if (e?.detail?.clean) {
+          setStatusMsg('原生 VNC 会话已断开');
+        } else {
+          setStatusMsg(
+            `连接中断（请确认目标设备 ${ticket.port} 端口 VNC/屏幕共享已开启，或用户名密码正确）`
+          );
+        }
+      });
+
+      rfb.addEventListener('credentialsrequired', (e: any) => {
+        const types: string[] = e?.detail?.types || [];
+        setNeedUsername(types.includes('username'));
+        setNeedCreds(true);
+        setStatusMsg('系统原生 VNC 需要认证凭据');
+      });
+
+      rfb.addEventListener('securityfailure', (e: any) => {
+        setStatus('error');
+        setNeedCreds(true);
+        setStatusMsg(`认证失败：${e?.detail?.reason || '用户名或密码错误'}`);
+      });
+
+      rfb.addEventListener('desktopname', (e: any) => {
+        if (e?.detail?.name) setDesktopName(e.detail.name);
+      });
+    } catch (err: any) {
+      setStatus('error');
+      setStatusMsg(err?.message || '初始化 noVNC 失败');
+    }
+
+    return () => {
+      try {
+        rfb?.disconnect();
+      } catch {}
+      rfbRef.current = null;
+    };
+  }, [ticket]);
+
+  const submitCredentials = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rfbRef.current) return;
+    const creds: Record<string, string> = { password };
+    if (needUsername) creds.username = username.trim();
+    rfbRef.current.sendCredentials(creds);
+    setNeedCreds(false);
+    setStatusMsg('正在校验凭据...');
+  };
+
+  const applyQuality = (q: number, c: number) => {
+    setQualityLevel(q);
+    setCompressionLevel(c);
+    if (rfbRef.current) {
+      rfbRef.current.qualityLevel = q;
+      rfbRef.current.compressionLevel = c;
+    }
+  };
+
+  const toggleScale = () => {
+    const next = !scaleViewport;
+    setScaleViewport(next);
+    if (rfbRef.current) rfbRef.current.scaleViewport = next;
+  };
+
+  const toggleFullscreen = async () => {
+    if (!document.fullscreenElement && rootRef.current) {
+      await rootRef.current.requestFullscreen().catch(() => {});
+      setIsFullscreen(true);
+    } else if (document.fullscreenElement) {
+      await document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
+    }
+  };
+
+  return (
+    <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-[#060910] select-none overflow-hidden">
+      {/* Top HUD */}
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-[#0d1424] text-xs overflow-x-auto">
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            onClick={onExit}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            返回
+          </button>
+
+          <div className="inline-flex items-center gap-1.5 font-semibold text-white">
+            <Monitor className="w-3.5 h-3.5 text-violet-400" />
+            <span className="max-w-[160px] truncate">{desktopName}</span>
+          </div>
+
+          <span
+            className={`px-2 py-0.5 rounded-full border text-[11px] ${
+              status === 'connected'
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : status === 'connecting'
+                ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+            }`}
+          >
+            原生 VNC :{ticket.port} ·{' '}
+            {status === 'connected' ? '已连接' : status === 'connecting' ? '连接中' : '未连接'}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={() => toggleViewOnly()}
+            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+              !viewOnly
+                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+            }`}
+            title="快捷键 Ctrl + Alt + Q 随时脱离或恢复控制"
+          >
+            {!viewOnly ? (
+              <>
+                <Crosshair className="w-3.5 h-3.5" />
+                <span className="hidden lg:inline">控制中 (Ctrl+Alt+Q 脱离)</span>
+                <span className="lg:hidden">控制中</span>
+              </>
+            ) : (
+              <>
+                <Unlock className="w-3.5 h-3.5" />
+                <span>已脱离</span>
+              </>
+            )}
+          </button>
+
+          <button
+            onClick={toggleScale}
+            className={`px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
+              scaleViewport
+                ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                : 'border-slate-700 bg-slate-800 text-slate-300'
+            }`}
+          >
+            {scaleViewport ? '自适应缩放' : '原始 1:1'}
+          </button>
+
+          <button
+            onClick={() => {
+              setShowSettings((v) => !v);
+              setShowClipboard(false);
+            }}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition"
+          >
+            <Sliders className="w-3.5 h-3.5 text-sky-400" />
+            <span>画质/端口</span>
+          </button>
+
+          <button
+            onClick={() => {
+              setShowClipboard((v) => !v);
+              setShowSettings(false);
+            }}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+            title="同步剪贴板"
+          >
+            <Clipboard className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => onChangePort(ticket.port)}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+            title="重新连接"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={toggleFullscreen}
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+            title="全屏"
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
+        </div>
+      </div>
+
+      {/* Quality & Port Popover */}
+      {showSettings && (
+        <div className="absolute right-3 top-12 z-50 w-72 rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3 text-xs">
+          <div className="flex items-center justify-between font-medium text-white">
+            <span>原生 VNC 画质与端口</span>
+            <button onClick={() => setShowSettings(false)}>
+              <X className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">画质预设（弱网可切低画质）</label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { label: '省流', q: 2, c: 7 },
+                { label: '均衡', q: 6, c: 2 },
+                { label: '原画', q: 9, c: 0 },
+              ].map((p) => (
+                <button
+                  key={p.label}
+                  onClick={() => applyQuality(p.q, p.c)}
+                  className={`py-1.5 rounded-lg border ${
+                    qualityLevel === p.q
+                      ? 'bg-sky-600 border-sky-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">目标机 VNC 端口（默认 5900）</label>
+            <div className="flex gap-2">
+              <input
+                type="number"
+                value={portInput}
+                onChange={(e) => setPortInput(Number(e.target.value) || 5900)}
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-white"
+              />
+              <button
+                onClick={() => {
+                  setShowSettings(false);
+                  onChangePort(portInput);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium"
+              >
+                重连
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clipboard Popover */}
+      {showClipboard && (
+        <div className="absolute right-3 top-12 z-50 w-72 rounded-xl border border-slate-700 bg-[#111929] p-3 shadow-2xl space-y-2 text-xs">
+          <div className="flex items-center justify-between font-medium text-slate-200">
+            <span>发送文本到远端剪贴板</span>
+            <button onClick={() => setShowClipboard(false)}>
+              <X className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+          </div>
+          <textarea
+            rows={3}
+            value={clipText}
+            onChange={(e) => setClipText(e.target.value)}
+            placeholder="输入要写入远端的文本..."
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-xs text-white"
+          />
+          <button
+            onClick={() => {
+              if (clipText && rfbRef.current) {
+                rfbRef.current.clipboardPasteFrom(clipText);
+                setShowClipboard(false);
+              }
+            }}
+            className="w-full inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium"
+          >
+            <Send className="w-3.5 h-3.5" />
+            发送
+          </button>
+        </div>
+      )}
+
+      {/* Main VNC Canvas Container */}
+      <div className="flex-1 min-h-0 min-w-0 relative bg-black overflow-hidden">
+        {viewOnly && status === 'connected' && (
+          <div
+            onClick={() => toggleViewOnly(false)}
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-30 cursor-pointer inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-amber-950/90 px-4 py-1.5 text-xs text-amber-200 shadow-xl"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            <span>已脱离键鼠控制（仅观看）— 点击此处或按 Ctrl+Alt+Q 恢复控制</span>
+          </div>
+        )}
+
+        {status !== 'connected' && !needCreds && (
+          <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/80 gap-3 p-4 text-center">
+            {status === 'connecting' && (
+              <div className="w-8 h-8 rounded-full border-2 border-violet-500 border-t-transparent animate-spin" />
+            )}
+            <div className="text-sm text-slate-200 max-w-md">{statusMsg}</div>
+            {status !== 'connecting' && (
+              <button
+                onClick={() => onChangePort(ticket.port)}
+                className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium"
+              >
+                重新连接
+              </button>
+            )}
+          </div>
+        )}
+
+        {needCreds && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
+            <form
+              onSubmit={submitCredentials}
+              className="w-full max-w-sm rounded-2xl border border-slate-700 bg-[#0f1624] p-5 shadow-2xl space-y-3.5"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-violet-500/15 border border-violet-500/30 text-violet-400 flex items-center justify-center">
+                  <KeyRound className="w-4 h-4" />
+                </div>
+                <div>
+                  <div className="text-sm font-semibold text-white">系统原生 VNC 登录</div>
+                  <div className="text-[11px] text-slate-400">
+                    {needUsername
+                      ? 'Apple 屏幕共享认证：请输入 Mac 系统用户名与开机密码'
+                      : '请输入目标设备 VNC 访问密码'}
+                  </div>
+                </div>
+              </div>
+
+              {status === 'error' && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {statusMsg}
+                </div>
+              )}
+
+              {needUsername && (
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">系统用户名</label>
+                  <input
+                    required
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="Mac 用户名（如 greyblue）"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] text-slate-400 mb-1">登录密码</label>
+                <input
+                  type="password"
+                  required
+                  autoFocus
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="输入系统/VNC 密码"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+              >
+                连接系统原生桌面
+              </button>
+            </form>
+          </div>
+        )}
+
+        <div ref={screenRef} className="w-full h-full" />
+      </div>
+    </div>
+  );
+};

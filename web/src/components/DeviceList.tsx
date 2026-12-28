@@ -30,6 +30,7 @@ interface Props {
   onRefresh: () => void;
   onAddDevice: () => void;
   onConnect: (device: DeviceItem, mode: 'full' | 'terminal' | 'ssh') => void;
+  onConnectVNC: (device: DeviceItem, port?: number) => void;
   onOpenServices: (deviceId: string) => void;
   onUpdateDevice: (
     id: string,
@@ -69,6 +70,7 @@ export const DeviceList: React.FC<Props> = ({
   onRefresh,
   onAddDevice,
   onConnect,
+  onConnectVNC,
   onOpenServices,
   onUpdateDevice,
   onDeleteDevice,
@@ -409,7 +411,7 @@ export const DeviceList: React.FC<Props> = ({
                 </div>
 
                 {/* Action buttons */}
-                <div className="mt-3.5 grid grid-cols-3 gap-1.5">
+                <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                   {d.has_display && (
                     <button
                       disabled={!d.online}
@@ -422,10 +424,19 @@ export const DeviceList: React.FC<Props> = ({
                   )}
                   <button
                     disabled={!d.online}
-                    onClick={() => onConnect(d, 'ssh')}
+                    onClick={() => onConnectVNC(d, 5900)}
                     className={`${
                       d.has_display ? '' : 'col-span-2'
-                    } inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition`}
+                    } inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl bg-violet-600/90 hover:bg-violet-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition`}
+                    title="网页直连系统原生 VNC / macOS 屏幕共享 (5900)"
+                  >
+                    <Monitor className="w-3.5 h-3.5" />
+                    原生VNC
+                  </button>
+                  <button
+                    disabled={!d.online}
+                    onClick={() => onConnect(d, 'ssh')}
+                    className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
                   >
                     <Lock className="w-3.5 h-3.5" />
                     密码SSH

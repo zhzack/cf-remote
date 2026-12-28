@@ -14,10 +14,11 @@ import {
   Check,
 } from 'lucide-react';
 import { fetchApi } from './api';
-import { AuditLogItem, ConnectTicketResponse, DeviceItem, UserSession } from './types';
+import { AuditLogItem, ConnectTicketResponse, DeviceItem, UserSession, VNCTicketResponse } from './types';
 import { DeviceList } from './components/DeviceList';
 import { PairDeviceModal } from './components/PairDeviceModal';
 import { RemoteDesktop } from './components/RemoteDesktop';
+import { RemoteVNC } from './components/RemoteVNC';
 import { ServicesPanel } from './components/ServicesPanel';
 import { RelayNodesPanel } from './components/RelayNodesPanel';
 
@@ -47,6 +48,7 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [pairOpen, setPairOpen] = useState(false);
   const [activeTicket, setActiveTicket] = useState<ConnectTicketResponse | null>(null);
+  const [activeVNCTicket, setActiveVNCTicket] = useState<VNCTicketResponse | null>(null);
   const [initialDisplay, setInitialDisplay] = useState<number>(0);
   const [toast, setToast] = useState('');
 
@@ -188,6 +190,18 @@ export default function App() {
     }
   };
 
+  const handleConnectVNC = async (device: { id: string }, port = 5900) => {
+    try {
+      const ticket = await fetchApi<VNCTicketResponse>(`/api/devices/${device.id}/vnc-ticket`, {
+        method: 'POST',
+        body: JSON.stringify({ port }),
+      });
+      setActiveVNCTicket(ticket);
+    } catch (e: any) {
+      showToast(e.message || '建立原生 VNC 通道失败');
+    }
+  };
+
   const handleUpdateDevice = async (
     id: string,
     patch: { name?: string; slug?: string; group_name?: string; remark?: string; ssh_port?: number }
@@ -252,7 +266,7 @@ export default function App() {
   }
 
   // Dedicated Device Portal view when visited via https://r-<slug>.b1uegrey.xyz
-  if (dedicatedSlug && !activeTicket) {
+  if (dedicatedSlug && !activeTicket && !activeVNCTicket) {
     const sshCfgSnippet = `Host r-*.b1uegrey.xyz\n  ProxyCommand remote-agent ssh-proxy %h %p`;
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#090d16] p-4">
@@ -277,7 +291,15 @@ export default function App() {
 
           {dedicatedDevice && (
             <>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  disabled={!dedicatedDevice.online}
+                  onClick={() => handleConnectVNC(dedicatedDevice, 5900)}
+                  className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                >
+                  <Monitor className="w-4 h-4" />
+                  网页原生 VNC
+                </button>
                 <button
                   disabled={!dedicatedDevice.online}
                   onClick={() => handleConnect(dedicatedDevice, 'ssh')}
@@ -301,7 +323,7 @@ export default function App() {
                     className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-semibold transition"
                   >
                     <Monitor className="w-4 h-4" />
-                    远程桌面
+                    WebRTC 桌面
                   </button>
                 )}
               </div>
@@ -407,6 +429,7 @@ export default function App() {
             onRefresh={loadDevices}
             onAddDevice={() => setPairOpen(true)}
             onConnect={handleConnect}
+            onConnectVNC={handleConnectVNC}
             onOpenServices={(devId) => {
               setSelectedServiceDeviceId(devId);
               setTab('services');
@@ -453,7 +476,13 @@ export default function App() {
                         <td className="px-4 py-2.5 text-slate-200">{l.device_name || l.device_id}</td>
                         <td className="px-4 py-2.5">
                           <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
-                            {l.mode === 'ssh' ? 'SSH 密码终端' : l.mode === 'terminal' ? '远程终端' : '远程桌面'}
+                            {l.mode === 'vnc'
+                              ? '原生 VNC'
+                              : l.mode === 'ssh'
+                              ? 'SSH 密码终端'
+                              : l.mode === 'terminal'
+                              ? '远程终端'
+                              : '远程桌面'}
                           </span>
                         </td>
                         <td className="px-4 py-2.5 font-mono text-slate-400">{l.client_ip || '-'}</td>
@@ -485,6 +514,14 @@ export default function App() {
             setActiveTicket(null);
             setInitialDisplay(0);
           }}
+        />
+      )}
+
+      {activeVNCTicket && (
+        <RemoteVNC
+          ticket={activeVNCTicket}
+          onChangePort={(port) => handleConnectVNC(activeVNCTicket.device, port)}
+          onExit={() => setActiveVNCTicket(null)}
         />
       )}
 

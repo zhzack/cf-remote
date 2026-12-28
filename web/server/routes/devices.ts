@@ -715,6 +715,76 @@ devicesRouter.post('/:id/connect', requireAuth, async (c) => {
   });
 });
 
+// 10b. Create a direct in-browser Native VNC (noVNC RFB-over-WSS) tunnel ticket
+devicesRouter.post('/:id/vnc-ticket', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const port = Math.min(65535, Math.max(1, parseInt(String(body.port || 5900), 10) || 5900));
+
+  const row = await c.env.DB.prepare('SELECT * FROM devices WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first<DeviceRow>();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const origin = new URL(c.req.url).origin;
+  const [active, onlineRes] = await Promise.all([
+    getActiveRelayConfig(c.env, origin),
+    fetchOnlineMap(c.env, user.id, origin),
+  ]);
+  const live = onlineRes.map.get(row.id);
+
+  const exp = Math.floor(Date.now() / 1000) + 600;
+  const token = await signRelayTicket(
+    {
+      kind: 'ssh_tcp',
+      device_id: row.id,
+      user_id: user.id,
+      exp,
+    },
+    active.relaySecret
+  );
+
+  const useEdgeDo = Boolean(live?.via_edge_do) || active.isFallbackDO;
+  const wsBase = useEdgeDo
+    ? `${origin.replace(/^http/, 'ws')}/api/edge-ws/ssh-tcp`
+    : `${active.wsUrl}/ws/ssh-tcp`;
+  const wsUrl = `${wsBase}?token=${encodeURIComponent(token)}&port=${port}`;
+
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '';
+  try {
+    await c.env.DB.prepare(
+      'INSERT INTO audit_logs (id, user_id, device_id, action, mode, client_ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind('aud_' + randomHex(6), user.id, row.id, 'connect', 'vnc', ip, Date.now())
+      .run();
+  } catch {}
+
+  c.executionCtx.waitUntil(
+    dispatchUserWebhook(c.env, user.id, 'connect', {
+      device_id: row.id,
+      device_name: row.name,
+      mode: `native-vnc:${port}`,
+      client_ip: ip,
+      user: user.username,
+    })
+  );
+
+  return c.json({
+    ws_url: wsUrl,
+    port,
+    via_edge_do: useEdgeDo,
+    device: {
+      id: row.id,
+      name: row.name,
+      slug: row.slug || '',
+      os: row.os,
+      arch: row.arch,
+      hostname: row.hostname,
+    },
+  });
+});
+
 // 11. Audit logs
 devicesRouter.get('/audit', requireAuth, async (c) => {
   const user = c.get('user');

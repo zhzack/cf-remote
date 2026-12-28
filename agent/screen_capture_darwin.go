@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/draw"
 	_ "image/jpeg"
+	"os"
 	"os/exec"
 	"sync"
 	"time"
@@ -52,12 +53,21 @@ func ListDisplays() []ScreenDesc {
 }
 
 func CaptureDisplay(index int) (*image.RGBA, error) {
-	cmd := exec.Command("screencapture", "-x", "-t", "jpg", "-")
-	data, err := cmd.Output()
+	// Write to a temporary file rather than stdout `-`, which fails on newer macOS versions.
+	f, err := os.CreateTemp("", "cfremote_cap_*.jpg")
 	if err != nil {
 		return nil, err
 	}
-	if len(data) == 0 {
+	tmpPath := f.Name()
+	_ = f.Close()
+	defer os.Remove(tmpPath)
+
+	cmd := exec.Command("screencapture", "-x", "-t", "jpg", tmpPath)
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(tmpPath)
+	if err != nil || len(data) == 0 {
 		return nil, errors.New("empty screencapture output")
 	}
 	img, _, err := image.Decode(bytes.NewReader(data))

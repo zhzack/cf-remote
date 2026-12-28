@@ -78,6 +78,20 @@ export interface ConnectTicketResponse {
   };
 }
 
+export interface VNCTicketResponse {
+  ws_url: string;
+  port: number;
+  via_edge_do?: boolean;
+  device: {
+    id: string;
+    name: string;
+    slug?: string;
+    os: string;
+    arch: string;
+    hostname: string;
+  };
+}
+
 export interface RelayNodeItem {
   id: string;
   name: string;
