@@ -172,9 +172,14 @@ if ($PairCode) {
 }
 
 if ($AsService) {
-  Write-Host "[cf-remote] Registering interactive user-session background task..." -ForegroundColor Cyan
+  Write-Host "[cf-remote] Registering interactive user-session background startup..." -ForegroundColor Cyan
   & $BinPath service install
-  Write-Host "[cf-remote] Done! Manage with: $BinPath service status|stop|remove" -ForegroundColor Green
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host "[cf-remote] Falling back to HKCU Run startup (no Admin required)..." -ForegroundColor Yellow
+    Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" -Name "CFRemoteAgent" -Value "\`"$BinPath\`""
+    Start-Process -FilePath $BinPath -WorkingDirectory $InstallDir -WindowStyle Hidden
+  }
+  Write-Host "[cf-remote] Done! Agent is now running in background." -ForegroundColor Green
 } else {
   Write-Host "[cf-remote] Starting agent in foreground..." -ForegroundColor Green
   & $BinPath

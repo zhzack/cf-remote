@@ -84,20 +84,21 @@ func handleDarwinService(action, exePath string) error {
 	switch action {
 	case "install":
 		_ = os.MkdirAll(filepath.Dir(plistPath), 0o755)
+		cfgPath := defaultConfigPath()
 		plist := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
   <key>Label</key><string>%s</string>
   <key>ProgramArguments</key>
-  <array><string>%s</string></array>
+  <array><string>%s</string><string>-config</string><string>%s</string></array>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>%s</string>
   <key>StandardErrorPath</key><string>%s</string>
 </dict>
 </plist>
-`, label, exePath, logPath, logPath)
+`, label, exePath, cfgPath, logPath, logPath)
 		if err := os.WriteFile(plistPath, []byte(plist), 0o644); err != nil {
 			return err
 		}
@@ -128,6 +129,7 @@ func handleDarwinService(action, exePath string) error {
 func handleLinuxService(action, exePath string) error {
 	svcName := "cf-remote-agent"
 	isRoot := os.Geteuid() == 0
+	cfgPath := defaultConfigPath()
 	var unitPath string
 	var ctlArgs []string
 	if isRoot {
@@ -145,6 +147,7 @@ func handleLinuxService(action, exePath string) error {
 	switch action {
 	case "install":
 		_ = os.MkdirAll(filepath.Dir(unitPath), 0o755)
+		homeDir, _ := os.UserHomeDir()
 		unit := fmt.Sprintf(`[Unit]
 Description=CF-Remote Cross-Platform Agent
 After=network-online.target
@@ -152,13 +155,14 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s
+Environment=HOME=%s
+ExecStart=%s -config %s
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
-`, exePath)
+`, homeDir, exePath, cfgPath)
 		if !isRoot {
 			unit = strings.ReplaceAll(unit, "WantedBy=multi-user.target", "WantedBy=default.target")
 		}
