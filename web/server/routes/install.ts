@@ -32,9 +32,20 @@ installRouter.get('/dl/:asset', async (c) => {
     } catch {}
   }
 
-  // 2. Fallback: stream directly from GitHub Releases (no cacheEverything on 302 presigned S3 URLs)
+  // 2. Fallback: resolve exact latest release tag URL to avoid any stale /latest/download/ edge cache
   const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
-  const ghUrl = `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(asset)}`;
+  let ghUrl = `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(asset)}`;
+  try {
+    const latestProbe = await fetch(`https://github.com/${repo}/releases/latest`, {
+      headers: { 'User-Agent': 'cf-remote-worker/0.2' },
+      redirect: 'manual',
+    });
+    const loc = latestProbe.headers.get('location') || '';
+    const m = loc.match(/\/releases\/tag\/([^/?#]+)/);
+    if (m && m[1]) {
+      ghUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(m[1])}/${encodeURIComponent(asset)}`;
+    }
+  } catch {}
   const resp = await fetch(ghUrl, {
     headers: { 'User-Agent': 'cf-remote-worker/0.2' },
     redirect: 'follow',
