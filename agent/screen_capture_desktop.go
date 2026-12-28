@@ -6,13 +6,57 @@ import (
 	"errors"
 	"image"
 	"os"
+	"path/filepath"
 	"runtime"
+	"sync"
 
 	"github.com/kbinani/screenshot"
 )
 
+var linuxDisplayOnce sync.Once
+
+// ensureLinuxDisplay auto-discovers an active X11 display and XAUTHORITY when running under systemd on Ubuntu desktop.
+func ensureLinuxDisplay() bool {
+	if runtime.GOOS != "linux" {
+		return true
+	}
+	linuxDisplayOnce.Do(func() {
+		if os.Getenv("DISPLAY") == "" {
+			for _, sock := range []struct {
+				path string
+				disp string
+			}{
+				{"/tmp/.X11-unix/X0", ":0"},
+				{"/tmp/.X11-unix/X1", ":1"},
+			} {
+				if _, err := os.Stat(sock.path); err == nil {
+					_ = os.Setenv("DISPLAY", sock.disp)
+					break
+				}
+			}
+		}
+		if os.Getenv("DISPLAY") != "" && os.Getenv("XAUTHORITY") == "" {
+			candidates := []string{}
+			if matches, err := filepath.Glob("/run/user/*/gdm/Xauthority"); err == nil {
+				candidates = append(candidates, matches...)
+			}
+			if matches, err := filepath.Glob("/home/*/.Xauthority"); err == nil {
+				candidates = append(candidates, matches...)
+			}
+			candidates = append(candidates, "/root/.Xauthority")
+			for _, c := range candidates {
+				if st, err := os.Stat(c); err == nil && !st.IsDir() {
+					_ = os.Setenv("XAUTHORITY", c)
+					break
+				}
+			}
+		}
+	})
+	return os.Getenv("DISPLAY") != ""
+}
+
 func ListDisplays() []ScreenDesc {
-	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" {
+	if !ensureLinuxDisplay() {
 		return nil
 	}
 	n := screenshot.NumActiveDisplays()
@@ -37,7 +81,7 @@ func ListDisplays() []ScreenDesc {
 }
 
 func CaptureDisplay(index int) (*image.RGBA, error) {
-	if runtime.GOOS == "linux" && os.Getenv("DISPLAY") == "" {
+	if !ensureLinuxDisplay() {
 		return nil, errors.New("no X11 display")
 	}
 	n := screenshot.NumActiveDisplays()

@@ -10,32 +10,48 @@ import (
 	_ "image/jpeg"
 	"os/exec"
 	"sync"
+	"time"
 )
 
 var (
-	macScreenOnce sync.Once
-	macScreens    []ScreenDesc
+	macScreenMu      sync.Mutex
+	macScreens       []ScreenDesc
+	macLastProbeTime time.Time
 )
 
 func ListDisplays() []ScreenDesc {
-	macScreenOnce.Do(func() {
-		img, err := CaptureDisplay(0)
-		if err == nil && img != nil {
-			b := img.Bounds()
-			macScreens = []ScreenDesc{{
-				Index:  0,
-				X:      0,
-				Y:      0,
-				Width:  b.Dx(),
-				Height: b.Dy(),
-			}}
-		}
-	})
-	return macScreens
+	macScreenMu.Lock()
+	if len(macScreens) > 0 && time.Since(macLastProbeTime) < 30*time.Second {
+		out := append([]ScreenDesc(nil), macScreens...)
+		macScreenMu.Unlock()
+		return out
+	}
+	if len(macScreens) == 0 && time.Since(macLastProbeTime) < 5*time.Second {
+		macScreenMu.Unlock()
+		return nil
+	}
+	macLastProbeTime = time.Now()
+	macScreenMu.Unlock()
+
+	img, err := CaptureDisplay(0)
+	if err == nil && img != nil {
+		b := img.Bounds()
+		sc := []ScreenDesc{{
+			Index:  0,
+			X:      0,
+			Y:      0,
+			Width:  b.Dx(),
+			Height: b.Dy(),
+		}}
+		macScreenMu.Lock()
+		macScreens = sc
+		macScreenMu.Unlock()
+		return sc
+	}
+	return nil
 }
 
 func CaptureDisplay(index int) (*image.RGBA, error) {
-	// Zero-CGO macOS capture using built-in screencapture utility
 	cmd := exec.Command("screencapture", "-x", "-t", "jpg", "-")
 	data, err := cmd.Output()
 	if err != nil {

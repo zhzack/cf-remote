@@ -527,7 +527,13 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
         )}
 
         {(activeView === 'terminal' || activeView === 'split') && (
-          <div className={activeView === 'split' ? 'h-72 md:h-auto md:w-2/5' : 'flex-1 min-h-0'}>
+          <div
+            className={
+              activeView === 'split'
+                ? 'h-72 md:h-auto md:w-2/5 min-w-0 min-h-0 overflow-hidden'
+                : 'flex-1 w-full min-w-0 min-h-0 overflow-hidden'
+            }
+          >
             <RemoteTerminal
               client={clientRef.current}
               connected={isConnected}
