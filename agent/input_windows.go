@@ -10,10 +10,34 @@ import (
 )
 
 var (
-	user32               = syscall.NewLazyDLL("user32.dll")
-	procSendInput        = user32.NewProc("SendInput")
-	procGetSystemMetrics = user32.NewProc("GetSystemMetrics")
+	user32                          = syscall.NewLazyDLL("user32.dll")
+	shcore                          = syscall.NewLazyDLL("shcore.dll")
+	procSendInput                   = user32.NewProc("SendInput")
+	procGetSystemMetrics            = user32.NewProc("GetSystemMetrics")
+	procSetProcessDpiAwarenessCtx   = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware          = user32.NewProc("SetProcessDPIAware")
+	procSetProcessDpiAwareness      = shcore.NewProc("SetProcessDpiAwareness")
 )
+
+func init() {
+	// Enable Per-Monitor DPI Awareness v2 so GetSystemMetrics(SM_CXVIRTUALSCREEN) matches
+	// physical screen capture resolution (e.g. 3840x2160 on 4K @ 150% scaling) 1:1.
+	const dpiAwarenessContextPerMonitorAwareV2 = ^uintptr(3) // (DPI_AWARENESS_CONTEXT)-4
+	if procSetProcessDpiAwarenessCtx.Find() == nil {
+		if r, _, _ := procSetProcessDpiAwarenessCtx.Call(dpiAwarenessContextPerMonitorAwareV2); r != 0 {
+			return
+		}
+	}
+	if procSetProcessDpiAwareness.Find() == nil {
+		// PROCESS_PER_MONITOR_DPI_AWARE = 2
+		if r, _, _ := procSetProcessDpiAwareness.Call(2); r == 0 {
+			return
+		}
+	}
+	if procSetProcessDPIAware.Find() == nil {
+		_, _, _ = procSetProcessDPIAware.Call()
+	}
+}
 
 const (
 	smXVirtualScreen  = 76
@@ -89,24 +113,22 @@ func normalizedToVirtualAbs(displayIdx int, nx, ny float64) (int32, int32) {
 	}
 
 	screens := ListDisplays()
-	var px, py float64
-	if len(screens) > 0 {
-		if displayIdx < 0 || displayIdx >= len(screens) {
-			displayIdx = 0
-		}
-		sc := screens[displayIdx]
-		px = float64(sc.X) + nx*float64(sc.Width-1)
-		py = float64(sc.Y) + ny*float64(sc.Height-1)
-	} else {
-		return int32(nx * 65535), int32(ny * 65535)
+	if len(screens) <= 1 {
+		return int32(nx * 65535.0), int32(ny * 65535.0)
 	}
+	if displayIdx < 0 || displayIdx >= len(screens) {
+		displayIdx = 0
+	}
+	sc := screens[displayIdx]
+	px := float64(sc.X) + nx*float64(sc.Width-1)
+	py := float64(sc.Y) + ny*float64(sc.Height-1)
 
 	vx := float64(getMetric(smXVirtualScreen))
 	vy := float64(getMetric(smYVirtualScreen))
 	vw := float64(getMetric(smCXVirtualScreen))
 	vh := float64(getMetric(smCYVirtualScreen))
 	if vw <= 1 || vh <= 1 {
-		return int32(nx * 65535), int32(ny * 65535)
+		return int32(nx * 65535.0), int32(ny * 65535.0)
 	}
 
 	ax := int32(((px - vx) * 65535.0) / (vw - 1.0))

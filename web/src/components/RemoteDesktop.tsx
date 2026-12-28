@@ -1154,6 +1154,12 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
                     setFrameSize({ w: v.videoWidth, h: v.videoHeight });
                   }
                 }}
+                onResize={(e) => {
+                  const v = e.currentTarget;
+                  if (v.videoWidth && v.videoHeight) {
+                    setFrameSize({ w: v.videoWidth, h: v.videoHeight });
+                  }
+                }}
                 className={`w-full h-full ${displayFit === 'fill' ? 'object-fill' : 'object-contain'} ${usingH264 ? 'block' : 'hidden'}`}
               />
               <canvas
