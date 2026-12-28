@@ -25,6 +25,11 @@ type PeerSession struct {
 	pendingICE    []webrtc.ICECandidateInit
 	displayIdx    int
 	closed        bool
+
+	// Prioritized non-blocking input queue: discrete actions (clicks/keys/wheel) always preempt coalesced mouse moves
+	inputStopCh chan struct{}
+	highInputCh chan ControlMessage
+	moveInputCh chan ControlMessage
 }
 
 func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig func(SignalMessage)) (*PeerSession, error) {
@@ -51,11 +56,15 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 	}
 
 	ps := &PeerSession{
-		SessionID: sessionID,
-		Mode:      mode,
-		sendSig:   sendSig,
-		pc:        pc,
+		SessionID:   sessionID,
+		Mode:        mode,
+		sendSig:     sendSig,
+		pc:          pc,
+		inputStopCh: make(chan struct{}),
+		highInputCh: make(chan ControlMessage, 128),
+		moveInputCh: make(chan ControlMessage, 1),
 	}
+	go ps.runInputDispatcher()
 
 	var videoTrack *webrtc.TrackLocalStaticSample
 	if mode != "terminal" && mode != "ssh" && len(ListDisplays()) > 0 {
@@ -187,6 +196,47 @@ func (ps *PeerSession) sendControl(v interface{}) {
 	_ = dc.SendText(string(b))
 }
 
+func (ps *PeerSession) runInputDispatcher() {
+	for {
+		// Always drain high-priority discrete events (clicks, keys, hotkeys, wheel) before mouse moves
+		select {
+		case <-ps.inputStopCh:
+			return
+		case msg := <-ps.highInputCh:
+			ps.execInput(msg)
+			continue
+		default:
+		}
+
+		select {
+		case <-ps.inputStopCh:
+			return
+		case msg := <-ps.highInputCh:
+			ps.execInput(msg)
+		case mv := <-ps.moveInputCh:
+			ps.execInput(mv)
+		}
+	}
+}
+
+func (ps *PeerSession) execInput(msg ControlMessage) {
+	ps.mu.Lock()
+	d := ps.displayIdx
+	ps.mu.Unlock()
+	switch msg.T {
+	case "mouse_move":
+		InjectMouseMove(d, msg.X, msg.Y)
+	case "mouse_btn":
+		InjectMouseButton(d, msg.Btn, msg.Down, msg.X, msg.Y)
+	case "mouse_wheel":
+		InjectMouseWheel(msg.DX, msg.DY)
+	case "key":
+		InjectKey(msg.Code, msg.Key, msg.Down)
+	case "hotkey":
+		InjectHotkey(msg.Keys)
+	}
+}
+
 func (ps *PeerSession) handleControlMessage(raw []byte) {
 	var msg ControlMessage
 	if err := json.Unmarshal(raw, &msg); err != nil {
@@ -216,23 +266,22 @@ func (ps *PeerSession) handleControlMessage(raw []byte) {
 		ps.mu.Lock()
 		ps.displayIdx = cfg.Display
 		ps.mu.Unlock()
-		ps.videoStreamer.UpdateConfig(cfg)
+		go ps.videoStreamer.UpdateConfig(cfg)
 	case "mouse_move":
-		ps.mu.Lock()
-		d := ps.displayIdx
-		ps.mu.Unlock()
-		InjectMouseMove(d, msg.X, msg.Y)
-	case "mouse_btn":
-		ps.mu.Lock()
-		d := ps.displayIdx
-		ps.mu.Unlock()
-		InjectMouseButton(d, msg.Btn, msg.Down, msg.X, msg.Y)
-	case "mouse_wheel":
-		InjectMouseWheel(msg.DX, msg.DY)
-	case "key":
-		InjectKey(msg.Code, msg.Key, msg.Down)
-	case "hotkey":
-		InjectHotkey(msg.Keys)
+		// Latest-only coalescing: drop stale intermediate move so cursor latency stays near 0ms
+		select {
+		case <-ps.moveInputCh:
+		default:
+		}
+		select {
+		case ps.moveInputCh <- msg:
+		default:
+		}
+	case "mouse_btn", "mouse_wheel", "key", "hotkey":
+		select {
+		case ps.highInputCh <- msg:
+		default:
+		}
 	case "clipboard_set":
 		go SetClipboardText(msg.Text)
 	}
@@ -395,6 +444,9 @@ func (ps *PeerSession) Close() {
 	pc := ps.pc
 	ps.mu.Unlock()
 
+	if ps.inputStopCh != nil {
+		close(ps.inputStopCh)
+	}
 	if vs != nil {
 		vs.Stop()
 	}

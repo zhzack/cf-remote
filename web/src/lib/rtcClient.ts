@@ -3,11 +3,14 @@ import { ConnectTicketResponse, ScreenDesc } from '../types';
 export type ConnectionRoute = 'connecting' | 'lan' | 'p2p' | 'turn' | 'wss-fallback' | 'disconnected' | 'error';
 
 export interface VideoStats {
-  engine: 'h264' | 'jpeg' | 'none';
+  engine: string;
   width: number;
   height: number;
   fps: number;
   rttMs: number;
+  bitrateMbps: number;
+  throughputKBps: number;
+  totalMB: number;
   route: ConnectionRoute;
 }
 
@@ -71,12 +74,19 @@ export class RemoteRTCClient {
 
   private pendingFrames = new Map<number, PendingFrame>();
   private frameCounter = 0;
+  private dcBytesAcc = 0;
+  private dcBytesTotal = 0;
+  private lastRtpBytes = 0;
+  private lastStatsTs = 0;
   private currentStats: VideoStats = {
     engine: 'none',
     width: 0,
     height: 0,
     fps: 0,
     rttMs: 0,
+    bitrateMbps: 0,
+    throughputKBps: 0,
+    totalMB: 0,
     route: 'connecting',
   };
 
@@ -200,6 +210,12 @@ export class RemoteRTCClient {
     }
 
     pc.ontrack = (ev) => {
+      // Minimize WebRTC video jitter buffer delay for ultra-responsive remote desktop control
+      try {
+        const rx = ev.receiver as any;
+        if (rx && 'playoutDelayHint' in rx) rx.playoutDelayHint = 0;
+        if (rx && 'jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
+      } catch {}
       if (ev.streams && ev.streams[0]) {
         this.cb.onVideoStream?.(ev.streams[0]);
       } else {
@@ -232,7 +248,8 @@ export class RemoteRTCClient {
       }
     };
 
-    const ctrlDC = pc.createDataChannel('control', { ordered: true });
+    // High-priority control channel (mouse/keyboard/hotkey) preempts video traffic on SCTP
+    const ctrlDC = pc.createDataChannel('control', { ordered: true, priority: 'high' } as any);
     this.ctrlDC = ctrlDC;
     ctrlDC.onopen = () => {
       this.startTimers();
@@ -252,11 +269,13 @@ export class RemoteRTCClient {
       } catch {}
     };
 
-    const videoDC = pc.createDataChannel('video', { ordered: false, maxRetransmits: 0 });
+    const videoDC = pc.createDataChannel('video', { ordered: false, maxRetransmits: 0, priority: 'low' } as any);
     videoDC.binaryType = 'arraybuffer';
     this.videoDC = videoDC;
     videoDC.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
+        this.dcBytesAcc += ev.data.byteLength;
+        this.dcBytesTotal += ev.data.byteLength;
         this.handleVideoPacket(new Uint8Array(ev.data));
       }
     };
@@ -389,23 +408,81 @@ export class RemoteRTCClient {
   private startTimers() {
     if (this.pingTimer) window.clearInterval(this.pingTimer);
     if (this.statsTimer) window.clearInterval(this.statsTimer);
+    this.lastStatsTs = performance.now();
 
     this.pingTimer = window.setInterval(() => {
       this.sendControl({ t: 'ping', ts: Date.now() });
     }, 2000);
 
     this.statsTimer = window.setInterval(() => {
-      this.currentStats.fps = this.frameCounter;
-      this.frameCounter = 0;
-      this.emitStats();
-      if (this.pc?.connectionState === 'connected') {
-        this.detectRouteType();
-      }
+      this.collectLiveStats();
     }, 1000);
+  }
+
+  private async collectLiveStats() {
+    const now = performance.now();
+    const dtSec = Math.max(0.25, (now - this.lastStatsTs) / 1000);
+    this.lastStatsTs = now;
+
+    let rtpBytesDelta = 0;
+    let rtpBytesTotal = 0;
+    let rtpFps = 0;
+    let rtpW = 0;
+    let rtpH = 0;
+
+    if (this.pc && this.pc.connectionState === 'connected') {
+      try {
+        const stats = await this.pc.getStats();
+        stats.forEach((r: any) => {
+          if (r.type === 'inbound-rtp' && r.kind === 'video') {
+            const br = Number(r.bytesReceived || 0);
+            rtpBytesTotal = br;
+            if (this.lastRtpBytes > 0 && br >= this.lastRtpBytes) {
+              rtpBytesDelta = br - this.lastRtpBytes;
+            }
+            this.lastRtpBytes = br;
+            if (typeof r.framesPerSecond === 'number') rtpFps = Math.round(r.framesPerSecond);
+            if (r.frameWidth) rtpW = r.frameWidth;
+            if (r.frameHeight) rtpH = r.frameHeight;
+          }
+          if (r.type === 'candidate-pair' && (r.selected || r.nominated) && typeof r.currentRoundTripTime === 'number') {
+            this.currentStats.rttMs = Math.max(1, Math.round(r.currentRoundTripTime * 1000));
+          }
+        });
+      } catch {}
+      this.detectRouteType();
+    }
+
+    const dcDelta = this.dcBytesAcc;
+    this.dcBytesAcc = 0;
+    const totalDeltaBytes = rtpBytesDelta + dcDelta;
+    const totalBytes = rtpBytesTotal + this.dcBytesTotal;
+
+    const jpegFps = this.frameCounter;
+    this.frameCounter = 0;
+
+    if (this.currentStats.engine.startsWith('h264')) {
+      this.currentStats.fps = rtpFps;
+      if (rtpW && rtpH) {
+        this.currentStats.width = rtpW;
+        this.currentStats.height = rtpH;
+      }
+    } else {
+      this.currentStats.fps = jpegFps;
+    }
+
+    this.currentStats.bitrateMbps = Number(((totalDeltaBytes * 8) / (dtSec * 1_000_000)).toFixed(2));
+    this.currentStats.throughputKBps = Math.round(totalDeltaBytes / (dtSec * 1024));
+    this.currentStats.totalMB = Number((totalBytes / (1024 * 1024)).toFixed(1));
+    this.emitStats();
   }
 
   private emitStats() {
     this.cb.onVideoStats?.({ ...this.currentStats });
+  }
+
+  public getControlBufferedAmount(): number {
+    return this.ctrlDC ? this.ctrlDC.bufferedAmount : 0;
   }
 
   public sendControl(msg: Record<string, unknown>) {

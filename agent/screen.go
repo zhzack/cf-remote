@@ -62,8 +62,8 @@ func (vs *VideoStreamer) UpdateConfig(cfg VideoConfig) {
 	if cfg.Quality < 20 {
 		cfg.Quality = 20
 	}
-	if cfg.Quality > 95 {
-		cfg.Quality = 95
+	if cfg.Quality > 100 {
+		cfg.Quality = 100
 	}
 	if cfg.Scale <= 0.1 || cfg.Scale > 1.0 {
 		cfg.Scale = 0.75
@@ -176,6 +176,7 @@ func (vs *VideoStreamer) runNativeJPEG(ctx context.Context, sc ScreenDesc, cfg V
 	var lastHash uint64
 	var lastSent time.Time
 	var buf bytes.Buffer
+	var reusableDst *image.RGBA
 
 	for {
 		select {
@@ -188,8 +189,9 @@ func (vs *VideoStreamer) runNativeJPEG(ctx context.Context, sc ScreenDesc, cfg V
 			if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
 				continue
 			}
-			if dc.BufferedAmount() > maxBufferedAmt {
-				continue // backpressure: drop frame to keep latency low
+			// Keep SCTP queue light so high-priority control channel (mouse/key) never stalls behind JPEG bursts
+			if dc.BufferedAmount() > 512*1024 {
+				continue
 			}
 
 			img, err := CaptureDisplay(cfg.Display)
@@ -199,7 +201,8 @@ func (vs *VideoStreamer) runNativeJPEG(ctx context.Context, sc ScreenDesc, cfg V
 
 			var target image.Image = img
 			if cfg.Scale < 0.99 {
-				target = downscaleRGBA(img, outW, outH)
+				reusableDst = downscaleRGBAInto(img, outW, outH, reusableDst)
+				target = reusableDst
 			}
 
 			h := sampleImageHash(target)
@@ -210,7 +213,11 @@ func (vs *VideoStreamer) runNativeJPEG(ctx context.Context, sc ScreenDesc, cfg V
 			lastSent = time.Now()
 
 			buf.Reset()
-			if err := jpeg.Encode(&buf, target, &jpeg.Options{Quality: cfg.Quality}); err != nil {
+			q := cfg.Quality
+			if q > 95 {
+				q = 95
+			}
+			if err := jpeg.Encode(&buf, target, &jpeg.Options{Quality: q}); err != nil {
 				continue
 			}
 
@@ -252,13 +259,15 @@ func sendFragmentedFrame(dc *webrtc.DataChannel, frameID uint32, w, h uint16, co
 	}
 }
 
-func downscaleRGBA(src *image.RGBA, dstW, dstH int) *image.RGBA {
+func downscaleRGBAInto(src *image.RGBA, dstW, dstH int, dst *image.RGBA) *image.RGBA {
 	sb := src.Bounds()
 	sw, sh := sb.Dx(), sb.Dy()
 	if sw <= 0 || sh <= 0 || (sw == dstW && sh == dstH) {
 		return src
 	}
-	dst := image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	if dst == nil || dst.Bounds().Dx() != dstW || dst.Bounds().Dy() != dstH {
+		dst = image.NewRGBA(image.Rect(0, 0, dstW, dstH))
+	}
 	for y := 0; y < dstH; y++ {
 		sy := y * sh / dstH
 		sRow := sy * src.Stride
@@ -298,7 +307,81 @@ func sampleImageHash(img image.Image) uint64 {
 	return h.Sum64()
 }
 
-// runFFmpegH264 uses bundled or system ffmpeg to capture and stream H.264 Annex-B into the WebRTC VideoTrack.
+type winFFmpegCaps struct {
+	once    sync.Once
+	ddagrab bool
+	encoder string // "h264_nvenc", "h264_amf", "h264_qsv", or "libx264"
+}
+
+var winCaps winFFmpegCaps
+
+func detectWindowsFFmpegCaps(ffmpegBin string) (bool, string) {
+	winCaps.once.Do(func() {
+		winCaps.encoder = "libx264"
+		if runtime.GOOS != "windows" {
+			return
+		}
+		// 1. Probe DXGI Desktop Duplication (ddagrab): 5x faster than GDI BitBlt on 4K displays
+		fCmd := exec.Command(ffmpegBin, "-hide_banner", "-init_hw_device", "d3d11va",
+			"-filter_complex", "ddagrab=output_idx=0:framerate=30:draw_mouse=0,hwdownload,format=bgra",
+			"-frames:v", "1", "-f", "null", "-")
+		setHiddenProcAttr(fCmd)
+		if fCmd.Run() == nil {
+			winCaps.ddagrab = true
+		}
+
+		// 2. Probe GPU hardware H.264 encoders (NVENC -> AMD AMF -> Intel QSV -> CPU libx264)
+		for _, enc := range []struct {
+			name string
+			args []string
+		}{
+			{"h264_nvenc", []string{"-preset", "p1", "-tune", "ull", "-rc", "cbr"}},
+			{"h264_amf", []string{"-usage", "ultralowlatency", "-quality", "speed", "-rc", "cbr"}},
+			{"h264_qsv", []string{"-preset", "veryfast"}},
+		} {
+			probeArgs := append([]string{
+				"-hide_banner", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
+				"-frames:v", "1", "-pix_fmt", "yuv420p", "-c:v", enc.name,
+			}, enc.args...)
+			probeArgs = append(probeArgs, "-f", "h264", "-")
+			pCmd := exec.Command(ffmpegBin, probeArgs...)
+			setHiddenProcAttr(pCmd)
+			if out, err := pCmd.Output(); err == nil && len(out) > 32 {
+				winCaps.encoder = enc.name
+				break
+			}
+		}
+		log.Printf("[Video] Windows GPU probe: ddagrab=%v encoder=%s", winCaps.ddagrab, winCaps.encoder)
+	})
+	return winCaps.ddagrab, winCaps.encoder
+}
+
+func computeH264Bitrate(quality, fps int) string {
+	kbps := 3000
+	switch {
+	case quality < 45:
+		kbps = 1000
+	case quality < 65:
+		kbps = 3000
+	case quality < 80:
+		kbps = 6000
+	case quality < 90:
+		kbps = 12000
+	default:
+		kbps = 18000
+	}
+	if fps >= 90 {
+		kbps = kbps * 15 / 10
+	} else if fps >= 60 {
+		kbps = kbps * 13 / 10
+	}
+	if kbps > 25000 {
+		kbps = 25000
+	}
+	return fmt.Sprintf("%dk", kbps)
+}
+
+// runFFmpegH264 uses bundled or system ffmpeg (with DXGI ddagrab + GPU HW encoder on Windows) to stream H.264 Annex-B into WebRTC VideoTrack.
 func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg VideoConfig) error {
 	ffmpegBin := ResolveFFmpegPath()
 	if ffmpegBin == "" {
@@ -314,16 +397,32 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 
 	var args []string
 	fpsStr := strconv.Itoa(cfg.FPS)
+	encoderName := "libx264"
+	engineLabel := "h264"
+
 	switch runtime.GOOS {
 	case "windows":
-		args = []string{
-			"-f", "gdigrab",
-			"-framerate", fpsStr,
-			"-draw_mouse", "0",
-			"-offset_x", strconv.Itoa(sc.X),
-			"-offset_y", strconv.Itoa(sc.Y),
-			"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
-			"-i", "desktop",
+		useDDA, hwEnc := detectWindowsFFmpegCaps(ffmpegBin)
+		encoderName = hwEnc
+		if useDDA {
+			args = []string{
+				"-init_hw_device", "d3d11va",
+				"-filter_complex", fmt.Sprintf(
+					"ddagrab=output_idx=%d:framerate=%s:draw_mouse=0,hwdownload,format=bgra,scale=%d:%d:flags=fast_bilinear,format=yuv420p",
+					cfg.Display, fpsStr, outW, outH,
+				),
+			}
+		} else {
+			args = []string{
+				"-f", "gdigrab",
+				"-framerate", fpsStr,
+				"-draw_mouse", "0",
+				"-offset_x", strconv.Itoa(sc.X),
+				"-offset_y", strconv.Itoa(sc.Y),
+				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
+				"-i", "desktop",
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
+			}
 		}
 	default: // linux
 		displayEnv := os.Getenv("DISPLAY")
@@ -335,36 +434,79 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 			"-framerate", fpsStr,
 			"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 			"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
+			"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
 		}
 	}
 
-	bitrate := "2500k"
-	if cfg.Quality < 45 {
-		bitrate = "800k"
-	} else if cfg.Quality >= 85 && cfg.FPS >= 45 {
-		bitrate = "10000k"
-	} else if cfg.Quality > 75 || cfg.FPS >= 45 {
-		bitrate = "5500k"
-	}
+	bitrate := computeH264Bitrate(cfg.Quality, cfg.FPS)
+	gop := strconv.Itoa(cfg.FPS)
 
-	args = append(args,
-		"-vf", fmt.Sprintf("scale=%d:%d,format=yuv420p", outW, outH),
-		"-pix_fmt", "yuv420p",
-		"-c:v", "libx264",
-		"-preset", "ultrafast",
-		"-tune", "zerolatency",
-		"-profile:v", "baseline",
-		"-level", "4.2",
-		"-g", strconv.Itoa(cfg.FPS),
-		"-keyint_min", strconv.Itoa(cfg.FPS),
-		"-sc_threshold", "0",
-		"-b:v", bitrate,
-		"-maxrate", bitrate,
-		"-bufsize", bitrate,
-		"-x264-params", "repeat-headers=1:slices=1:sliced-threads=0:bframes=0:annexb=1",
-		"-f", "h264",
-		"pipe:1",
-	)
+	switch encoderName {
+	case "h264_amf":
+		engineLabel = "h264-amf"
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-c:v", "h264_amf",
+			"-usage", "ultralowlatency",
+			"-quality", "speed",
+			"-rc", "cbr",
+			"-b:v", bitrate,
+			"-maxrate", bitrate,
+			"-g", gop,
+			"-bf", "0",
+			"-header_insertion_mode", "gop",
+			"-f", "h264",
+			"pipe:1",
+		)
+	case "h264_nvenc":
+		engineLabel = "h264-nvenc"
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-c:v", "h264_nvenc",
+			"-preset", "p1",
+			"-tune", "ull",
+			"-rc", "cbr",
+			"-b:v", bitrate,
+			"-maxrate", bitrate,
+			"-g", gop,
+			"-bf", "0",
+			"-forced-idr", "1",
+			"-f", "h264",
+			"pipe:1",
+		)
+	case "h264_qsv":
+		engineLabel = "h264-qsv"
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-c:v", "h264_qsv",
+			"-preset", "veryfast",
+			"-b:v", bitrate,
+			"-maxrate", bitrate,
+			"-g", gop,
+			"-bf", "0",
+			"-f", "h264",
+			"pipe:1",
+		)
+	default:
+		engineLabel = "h264"
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-c:v", "libx264",
+			"-preset", "ultrafast",
+			"-tune", "zerolatency",
+			"-profile:v", "baseline",
+			"-level", "5.1",
+			"-g", gop,
+			"-keyint_min", gop,
+			"-sc_threshold", "0",
+			"-b:v", bitrate,
+			"-maxrate", bitrate,
+			"-bufsize", bitrate,
+			"-x264-params", "repeat-headers=1:slices=1:sliced-threads=0:bframes=0:annexb=1",
+			"-f", "h264",
+			"pipe:1",
+		)
+	}
 
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	setHiddenProcAttr(cmd)
@@ -385,12 +527,12 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		_ = cmd.Wait()
 	}()
 
-	vs.notifyInfo("h264", outW, outH, cfg.FPS)
+	vs.notifyInfo(engineLabel, outW, outH, cfg.FPS)
 	frameDur := time.Second / time.Duration(cfg.FPS)
 
 	// Parse H.264 Annex-B NALUs (single slice per frame) and emit clean SPS+PPS+IDR / P-frame samples
 	buf := make([]byte, 128*1024)
-	var acc []byte
+	acc := make([]byte, 0, 512*1024)
 	var frameBuf bytes.Buffer
 	gotIDR := false
 
@@ -410,8 +552,9 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		n, readErr := stdout.Read(buf)
 		if n > 0 {
 			acc = append(acc, buf[:n]...)
+			consumed := 0
 			for {
-				start := findStartCode(acc, 0)
+				start := findStartCode(acc, consumed)
 				if start < 0 {
 					break
 				}
@@ -420,7 +563,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 					break
 				}
 				nalu := acc[start:next]
-				acc = acc[next:]
+				consumed = next
 				nalType := naluType(nalu)
 				if nalType == 6 || nalType == 9 {
 					continue // skip SEI / AUD
@@ -447,6 +590,11 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 						return err
 					}
 				}
+			}
+			if consumed > 0 {
+				rem := len(acc) - consumed
+				copy(acc, acc[consumed:])
+				acc = acc[:rem]
 			}
 		}
 		if readErr != nil {

@@ -39,22 +39,53 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     height: 0,
     fps: 0,
     rttMs: 0,
+    bitrateMbps: 0,
+    throughputKBps: 0,
+    totalMB: 0,
     route: 'connecting',
   });
   const [screens, setScreens] = useState<ScreenDesc[]>(ticket.device.screens || []);
   const [activeView, setActiveView] = useState<'desktop' | 'terminal' | 'split'>(
     ticket.mode === 'terminal' || ticket.mode === 'ssh' ? 'terminal' : 'desktop'
   );
+
+  // Separate persistent video/display profiles for LAN vs WAN (auto-restored on next connect!)
+  const loadSavedProfile = (netKind: 'lan' | 'wan') => {
+    try {
+      const raw = localStorage.getItem(`cf_remote_video_profile_${netKind}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  };
+  const saveProfile = (netKind: 'lan' | 'wan', cfg: VideoQualityPreset, fit: 'fit' | 'fill' | 'actual') => {
+    try {
+      localStorage.setItem(
+        `cf_remote_video_profile_${netKind}`,
+        JSON.stringify({
+          mode: cfg.mode,
+          fps: cfg.fps,
+          quality: cfg.quality,
+          scale: cfg.scale,
+          displayFit: fit,
+        })
+      );
+    } catch {}
+  };
+
   const [videoPreset, setVideoPreset] = useState<VideoQualityPreset>({
     mode: 'auto',
-    fps: 15,
-    quality: 60,
-    scale: 0.65,
+    fps: 30,
+    quality: 75,
+    scale: 0.75,
     display: initialDisplay,
     enabled: ticket.mode === 'full',
   });
   const videoPresetRef = useRef<VideoQualityPreset>(videoPreset);
   videoPresetRef.current = videoPreset;
+  const activeNetKindRef = useRef<'lan' | 'wan' | null>(null);
+  const [activeNetKind, setActiveNetKind] = useState<'lan' | 'wan'>('wan');
+  const [showStatsOverlay, setShowStatsOverlay] = useState<boolean>(true);
 
   // Input control capture / release state (hotkey: Ctrl + Alt + Q)
   const [controlCaptured, setControlCaptured] = useState<boolean>(ticket.mode === 'full');
@@ -104,6 +135,8 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
 
   // Viewport display fit mode: 'fit' (100% complete aspect ratio, no top/bottom clip), 'fill' (stretch fill), 'actual' (1:1 native pixels)
   const [displayFit, setDisplayFit] = useState<'fit' | 'fill' | 'actual'>('fit');
+  const displayFitRef = useRef<'fit' | 'fill' | 'actual'>('fit');
+  displayFitRef.current = displayFit;
   const [frameSize, setFrameSize] = useState<{ w: number; h: number }>(() => {
     const sc = ticket.device.screens?.[initialDisplay] || ticket.device.screens?.[0];
     return { w: sc?.width || 1920, h: sc?.height || 1080 };
@@ -189,23 +222,30 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
         if (detail) setStatusText(detail);
 
         if (st === 'lan' || st === 'p2p' || st === 'turn') {
-          const cur = videoPresetRef.current;
-          if (ticket.mode === 'full') {
-            if (st === 'lan' && cur.fps === 15 && cur.quality === 60) {
-              const lanBoost: VideoQualityPreset = {
-                ...cur,
-                fps: 45,
-                quality: 80,
-                scale: 0.85,
-                display: cur.display,
-                enabled: true,
-              };
-              setVideoPreset(lanBoost);
-              client.updateVideoConfig(lanBoost);
-            } else if (cur.display > 0) {
-              // Ensure non-primary monitor requested via ?display=N activates immediately
-              client.updateVideoConfig(cur);
+          const netKind: 'lan' | 'wan' = st === 'lan' ? 'lan' : 'wan';
+          setActiveNetKind(netKind);
+          if (ticket.mode === 'full' && activeNetKindRef.current !== netKind) {
+            activeNetKindRef.current = netKind;
+            const cur = videoPresetRef.current;
+            const saved = loadSavedProfile(netKind);
+            const applied: VideoQualityPreset = saved
+              ? {
+                  ...cur,
+                  mode: saved.mode || 'auto',
+                  fps: saved.fps || (netKind === 'lan' ? 60 : 24),
+                  quality: saved.quality || (netKind === 'lan' ? 85 : 65),
+                  scale: saved.scale || (netKind === 'lan' ? 0.85 : 0.65),
+                  display: cur.display,
+                  enabled: true,
+                }
+              : netKind === 'lan'
+              ? { ...cur, fps: 60, quality: 85, scale: 0.85, display: cur.display, enabled: true }
+              : { ...cur, fps: 24, quality: 65, scale: 0.65, display: cur.display, enabled: true };
+            if (saved?.displayFit) {
+              setDisplayFit(saved.displayFit);
             }
+            setVideoPreset(applied);
+            client.updateVideoConfig(applied);
           }
         }
       },
@@ -255,6 +295,16 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     const merged = { ...videoPresetRef.current, ...next };
     setVideoPreset(merged);
     clientRef.current?.updateVideoConfig(merged);
+    if (activeNetKindRef.current) {
+      saveProfile(activeNetKindRef.current, merged, displayFitRef.current);
+    }
+  };
+
+  const applyDisplayFit = (nextFit: 'fit' | 'fill' | 'actual') => {
+    setDisplayFit(nextFit);
+    if (activeNetKindRef.current) {
+      saveProfile(activeNetKindRef.current, videoPresetRef.current, nextFit);
+    }
   };
 
   const openDisplayInNewWindow = (displayIdx: number) => {
@@ -279,7 +329,9 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!controlCapturedRef.current) return;
     const now = performance.now();
-    if (now - lastMoveSentRef.current < 16) return;
+    // 125Hz responsive mouse polling (8ms), backing off only if control channel buffer builds up
+    const minInterval = (clientRef.current?.getControlBufferedAmount() || 0) > 4096 ? 24 : 8;
+    if (now - lastMoveSentRef.current < minInterval) return;
     lastMoveSentRef.current = now;
     const pt = getNormalizedCoords(e.clientX, e.clientY);
     if (pt) clientRef.current?.sendMouseMove(pt.x, pt.y);
@@ -630,12 +682,21 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           )}
 
           {isConnected && (
-            <span className="hidden lg:inline-flex items-center gap-1.5 text-slate-400 font-mono">
-              <span>{stats.rttMs ? `${stats.rttMs}ms` : '--'}</span>
+            <span className="inline-flex items-center gap-1.5 text-slate-300 font-mono text-[11px] px-2 py-0.5 rounded bg-slate-900/90 border border-slate-800">
+              <span className="text-emerald-300">{stats.rttMs ? `${stats.rttMs}ms` : '--'}</span>
               {activeView !== 'terminal' && stats.engine !== 'none' && (
                 <>
-                  <span>·</span>
-                  <span>{stats.fps} FPS</span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-sky-300">{stats.fps}fps</span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-amber-300">
+                    {stats.bitrateMbps >= 1
+                      ? `${stats.bitrateMbps.toFixed(1)}Mbps`
+                      : `${stats.throughputKBps}KB/s`}
+                  </span>
+                  <span className="hidden xl:inline text-slate-500">
+                    ({(stats.throughputKBps / 1024).toFixed(2)}MB/s · 累计{stats.totalMB}MB · {stats.engine})
+                  </span>
                 </>
               )}
             </span>
@@ -682,7 +743,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
               ).map((m) => (
                 <button
                   key={m.id}
-                  onClick={() => setDisplayFit(m.id)}
+                  onClick={() => applyDisplayFit(m.id)}
                   className={`px-2 py-1 rounded-md transition ${
                     displayFit === m.id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
                   }`}
@@ -954,11 +1015,25 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
       {showSettings && (
         <div className="absolute right-3 top-12 z-50 w-80 max-w-[94vw] rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3.5 text-xs">
           <div className="flex items-center justify-between font-medium text-slate-100">
-            <span>画质、帧率与多屏控制</span>
+            <div className="flex items-center gap-1.5">
+              <span>画质、帧率与多屏控制</span>
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300">
+                自动保存至{activeNetKind === 'lan' ? '内网' : '外网'}配置
+              </span>
+            </div>
             <button onClick={() => setShowSettings(false)}>
               <X className="w-3.5 h-3.5 text-slate-400" />
             </button>
           </div>
+
+          <label className="flex items-center justify-between rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-300 cursor-pointer">
+            <span>隐藏顶栏时在右上角显示实时流量/帧率浮窗</span>
+            <input
+              type="checkbox"
+              checked={showStatsOverlay}
+              onChange={(e) => setShowStatsOverlay(e.target.checked)}
+            />
+          </label>
 
           {screens.length > 0 && (
             <div>
@@ -991,15 +1066,15 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           )}
 
           <div>
-            <label className="block text-slate-400 mb-1.5">一键网络档位</label>
+            <label className="block text-slate-400 mb-1.5">一键网络档位（自动按内/外网记忆）</label>
             <div className="grid grid-cols-3 gap-1.5">
               {[
-                { label: '极低带宽', fps: 5, quality: 35, scale: 0.35 },
-                { label: '弱网省流', fps: 10, quality: 45, scale: 0.5 },
-                { label: '标准均衡', fps: 20, quality: 60, scale: 0.65 },
-                { label: '流畅高清', fps: 30, quality: 75, scale: 0.85 },
-                { label: '⚡内网60帧', fps: 60, quality: 80, scale: 0.85 },
-                { label: '⚡原画60帧', fps: 60, quality: 90, scale: 1.0 },
+                { label: '弱网省流', fps: 15, quality: 45, scale: 0.5 },
+                { label: '外网均衡', fps: 30, quality: 70, scale: 0.75 },
+                { label: '⚡内网60帧', fps: 60, quality: 85, scale: 0.85 },
+                { label: '⚡原画60帧', fps: 60, quality: 95, scale: 1.0 },
+                { label: '⚡高刷90帧', fps: 90, quality: 90, scale: 0.85 },
+                { label: '⚡极速120帧', fps: 120, quality: 100, scale: 1.0 },
               ].map((p) => (
                 <button
                   key={p.label}
@@ -1017,9 +1092,9 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">帧率上限（当前 {videoPreset.fps} FPS，内网最高 60 FPS）</label>
+            <label className="block text-slate-400 mb-1">帧率上限（当前 {videoPreset.fps} FPS，最高 120 FPS）</label>
             <div className="grid grid-cols-6 gap-1">
-              {[10, 15, 24, 30, 45, 60].map((fps) => (
+              {[15, 30, 45, 60, 90, 120].map((fps) => (
                 <button
                   key={fps}
                   onClick={() => applyVideoPreset({ fps })}
@@ -1036,9 +1111,9 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">压缩画质（当前 {videoPreset.quality}%）</label>
-            <div className="grid grid-cols-5 gap-1">
-              {[30, 45, 60, 75, 90].map((q) => (
+            <label className="block text-slate-400 mb-1">压缩画质 / 码率档（当前 {videoPreset.quality}%）</label>
+            <div className="grid grid-cols-6 gap-1">
+              {[40, 60, 75, 85, 95, 100].map((q) => (
                 <button
                   key={q}
                   onClick={() => applyVideoPreset({ quality: q })}
@@ -1099,6 +1174,26 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
         {errorMsg && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-xl border border-rose-500/50 bg-rose-950/90 px-4 py-2 text-xs text-rose-200 shadow-lg">
             {errorMsg}
+          </div>
+        )}
+
+        {/* Subtle live throughput / FPS / RTT corner pill when HUD is hidden (great for testing presets) */}
+        {activeView !== 'terminal' && isConnected && !effectiveHudShown && showStatsOverlay && (
+          <div
+            onClick={() => setHudVisible(true)}
+            title="点击展开顶部控制栏调整画质/帧率"
+            className="pointer-events-auto fixed top-2 right-2 z-30 cursor-pointer rounded-lg border border-slate-700/60 bg-slate-950/65 hover:bg-slate-900/90 backdrop-blur px-2.5 py-1 font-mono text-[10px] text-slate-200 flex items-center gap-1.5 transition"
+          >
+            <span className={activeNetKind === 'lan' ? 'text-emerald-400' : 'text-sky-400'}>
+              {activeNetKind === 'lan' ? 'LAN' : 'WAN'}
+            </span>
+            <span>{stats.fps}fps</span>
+            <span className="text-amber-300">
+              {stats.bitrateMbps >= 1 ? `${stats.bitrateMbps.toFixed(1)}Mbps` : `${stats.throughputKBps}KB/s`}
+            </span>
+            <span className="text-slate-400">{(stats.throughputKBps / 1024).toFixed(2)}MB/s</span>
+            <span className="text-emerald-300">{stats.rttMs ? `${stats.rttMs}ms` : ''}</span>
+            <span className="text-slate-500">{stats.engine}</span>
           </div>
         )}
 
