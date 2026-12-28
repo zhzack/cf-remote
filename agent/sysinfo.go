@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"runtime"
 	"time"
 )
@@ -66,17 +65,7 @@ func DetectLocalSSHPort() int {
 }
 
 func HasFFmpeg() bool {
-	if _, err := exec.LookPath("ffmpeg"); err == nil {
-		return true
-	}
-	if runtime.GOOS == "darwin" {
-		for _, p := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
-			if _, err := os.Stat(p); err == nil {
-				return true
-			}
-		}
-	}
-	return false
+	return ResolveFFmpegPath() != ""
 }
 
 func CollectSysInfo() SysInfo {

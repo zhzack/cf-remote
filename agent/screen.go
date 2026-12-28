@@ -12,9 +12,12 @@ import (
 	"image/jpeg"
 	"io"
 	"log"
+	"os"
 	"os/exec"
+	"regexp"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -295,8 +298,40 @@ func sampleImageHash(img image.Image) uint64 {
 	return h.Sum64()
 }
 
-// runFFmpegH264 uses system ffmpeg to capture and stream H.264 Annex-B into the WebRTC VideoTrack.
+var darwinAVScreenRe = regexp.MustCompile(`\[(\d+)\]\s+Capture screen\s+(\d+)`)
+
+func detectDarwinAVFoundationScreenIndex(ffmpegBin string, displayIdx int) int {
+	cmd := exec.Command(ffmpegBin, "-f", "avfoundation", "-list_devices", "true", "-i", "")
+	out, _ := cmd.CombinedOutput()
+	fallback := -1
+	for _, line := range strings.Split(string(out), "\n") {
+		m := darwinAVScreenRe.FindStringSubmatch(line)
+		if len(m) == 3 {
+			avIdx, err1 := strconv.Atoi(m[1])
+			scNum, err2 := strconv.Atoi(m[2])
+			if err1 == nil && err2 == nil {
+				if fallback < 0 {
+					fallback = avIdx
+				}
+				if scNum == displayIdx {
+					return avIdx
+				}
+			}
+		}
+	}
+	if fallback >= 0 {
+		return fallback
+	}
+	return displayIdx
+}
+
+// runFFmpegH264 uses bundled or system ffmpeg to capture and stream H.264 Annex-B into the WebRTC VideoTrack.
 func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg VideoConfig) error {
+	ffmpegBin := ResolveFFmpegPath()
+	if ffmpegBin == "" {
+		return errors.New("ffmpeg unavailable")
+	}
+
 	outW := int(float64(sc.Width)*cfg.Scale) &^ 1
 	outH := int(float64(sc.Height)*cfg.Scale) &^ 1
 	if outW < 320 {
@@ -311,20 +346,26 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		args = []string{
 			"-f", "gdigrab",
 			"-framerate", fpsStr,
+			"-draw_mouse", "0",
 			"-offset_x", strconv.Itoa(sc.X),
 			"-offset_y", strconv.Itoa(sc.Y),
 			"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 			"-i", "desktop",
 		}
 	case "darwin":
+		avIdx := detectDarwinAVFoundationScreenIndex(ffmpegBin, cfg.Display)
 		args = []string{
 			"-f", "avfoundation",
 			"-framerate", fpsStr,
 			"-capture_cursor", "1",
-			"-i", fmt.Sprintf("%d:none", cfg.Display),
+			"-pix_fmt", "uyvy422",
+			"-i", fmt.Sprintf("%d:none", avIdx),
 		}
 	default: // linux
-		displayEnv := ":0.0"
+		displayEnv := os.Getenv("DISPLAY")
+		if displayEnv == "" {
+			displayEnv = ":0.0"
+		}
 		args = []string{
 			"-f", "x11grab",
 			"-framerate", fpsStr,
@@ -348,7 +389,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		"-preset", "ultrafast",
 		"-tune", "zerolatency",
 		"-profile:v", "baseline",
-		"-level", "3.1",
+		"-level", "4.2",
 		"-g", strconv.Itoa(cfg.FPS*2),
 		"-keyint_min", strconv.Itoa(cfg.FPS),
 		"-b:v", bitrate,
@@ -359,7 +400,8 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		"pipe:1",
 	)
 
-	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
+	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	setHiddenProcAttr(cmd)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err

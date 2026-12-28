@@ -211,7 +211,7 @@ func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
 
 		backoff = 2 * time.Second
 		log.Printf("[Agent] Connected! Waiting for remote desktop / SSH / service proxy sessions...")
-		serveRelayConnection(conn, cfg.DeviceID, stopCh)
+		serveRelayConnection(conn, cfg.DeviceID, cfg.ControlURL, stopCh)
 		_ = conn.Close()
 		log.Printf("[Agent] Relay connection closed, refreshing active relay node...")
 		select {
@@ -222,7 +222,7 @@ func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
 	}
 }
 
-func serveRelayConnection(conn *websocket.Conn, deviceID string, stopCh <-chan struct{}) {
+func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, stopCh <-chan struct{}) {
 	// Detect half-open TCP drops (Wi-Fi disconnect / router reboot / sleep-wake) within <= 75s
 	_ = conn.SetReadDeadline(time.Now().Add(75 * time.Second))
 	conn.SetPongHandler(func(string) error {
@@ -250,9 +250,18 @@ func serveRelayConnection(conn *websocket.Conn, deviceID string, stopCh <-chan s
 	initialInfo := CollectSysInfo()
 	lastScreenCount := len(initialInfo.Screens)
 	lastHasVNC := initialInfo.HasVNC
+	lastHasFFmpeg := initialInfo.HasFFmpeg
 	sendSig(SignalMessage{
 		Type:    "status",
 		Payload: mustJSON(initialInfo),
+	})
+
+	// Auto-provision standalone built-in FFmpeg in background for desktop machines (zero manual install)
+	EnsureBundledFFmpegAsync(controlURL, func() {
+		sendSig(SignalMessage{
+			Type:    "status",
+			Payload: mustJSON(CollectSysInfo()),
+		})
 	})
 
 	var sessMu sync.Mutex
@@ -287,14 +296,23 @@ func serveRelayConnection(conn *websocket.Conn, deviceID string, stopCh <-chan s
 				}
 				sendSig(SignalMessage{Type: "heartbeat"})
 				cur := CollectSysInfo()
-				if len(cur.Screens) != lastScreenCount || cur.HasVNC != lastHasVNC {
+				if len(cur.Screens) != lastScreenCount || cur.HasVNC != lastHasVNC || cur.HasFFmpeg != lastHasFFmpeg {
 					lastScreenCount = len(cur.Screens)
 					lastHasVNC = cur.HasVNC
-					log.Printf("[Agent] Capabilities changed (screens=%d has_vnc=%v), pushing updated status", lastScreenCount, lastHasVNC)
+					lastHasFFmpeg = cur.HasFFmpeg
+					log.Printf("[Agent] Capabilities changed (screens=%d has_vnc=%v has_ffmpeg=%v), pushing updated status", lastScreenCount, lastHasVNC, lastHasFFmpeg)
 					sendSig(SignalMessage{
 						Type:    "status",
 						Payload: mustJSON(cur),
 					})
+					if lastScreenCount > 0 && !lastHasFFmpeg {
+						EnsureBundledFFmpegAsync(controlURL, func() {
+							sendSig(SignalMessage{
+								Type:    "status",
+								Payload: mustJSON(CollectSysInfo()),
+							})
+						})
+					}
 				}
 			case <-done:
 				return

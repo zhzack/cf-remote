@@ -9,10 +9,34 @@ function safeParam(v: string | undefined, maxLen = 64): string {
 }
 
 // Dual-source binary download: try active domestic ECS cache first, fallback to GitHub Releases with CF Edge Cache
+const FFMPEG_STATIC_MAP: Record<string, string> = {
+  'ffmpeg-windows-amd64.gz': 'ffmpeg-win32-x64.gz',
+  'ffmpeg-darwin-arm64.gz': 'ffmpeg-darwin-arm64.gz',
+  'ffmpeg-darwin-amd64.gz': 'ffmpeg-darwin-x64.gz',
+  'ffmpeg-linux-amd64.gz': 'ffmpeg-linux-x64.gz',
+  'ffmpeg-linux-arm64.gz': 'ffmpeg-linux-arm64.gz',
+};
+
 installRouter.get('/dl/:asset', async (c) => {
   const asset = safeParam(c.req.param('asset'), 80);
   if (!asset || asset.includes('..') || asset.includes('/')) {
     return c.text('Invalid asset', 400);
+  }
+
+  // Built-in auto-managed static FFmpeg runtime proxy (single gzipped static binary per OS/Arch)
+  if (FFMPEG_STATIC_MAP[asset]) {
+    const upstream = `https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/${FFMPEG_STATIC_MAP[asset]}`;
+    const resp = await fetch(upstream, {
+      headers: { 'User-Agent': 'cf-remote-worker/0.2' },
+      redirect: 'follow',
+    });
+    if (!resp.ok) {
+      return c.text(`FFmpeg runtime fetch failed (${resp.status})`, 502);
+    }
+    const headers = new Headers(resp.headers);
+    headers.set('Cache-Control', 'public, max-age=86400');
+    headers.set('Content-Disposition', `attachment; filename="${asset}"`);
+    return new Response(resp.body, { status: 200, headers });
   }
 
   const origin = new URL(c.req.url).origin;
