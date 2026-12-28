@@ -49,6 +49,7 @@ export default function App() {
   const [tab, setTab] = useState<'devices' | 'services' | 'relays' | 'audit'>('devices');
   const [selectedServiceDeviceId, setSelectedServiceDeviceId] = useState<string>('');
   const [devices, setDevices] = useState<DeviceItem[]>([]);
+  const [latestVersion, setLatestVersion] = useState('');
   const [relayOk, setRelayOk] = useState(false);
   const [activeRelayName, setActiveRelayName] = useState('');
   const [isFallbackDO, setIsFallbackDO] = useState(false);
@@ -137,6 +138,11 @@ export default function App() {
       return;
     }
     loadDevices();
+    fetchApi<{ version?: string }>('/api/devices/latest-version')
+      .then((r) => {
+        if (r?.version) setLatestVersion(r.version);
+      })
+      .catch(() => {});
     const timer = window.setInterval(loadDevices, 12000);
     return () => window.clearInterval(timer);
   }, [user, dedicatedSlug, loadDevices]);
@@ -282,6 +288,22 @@ export default function App() {
     });
     await loadDevices();
     showToast('设备信息已更新');
+  };
+
+  const handlePushUpdate = async (deviceId?: string) => {
+    try {
+      const res = await fetchApi<{ ok: boolean; count: number; target_version: string }>(
+        '/api/devices/push-update',
+        {
+          method: 'POST',
+          body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
+        }
+      );
+      showToast(`已向 ${res.count} 台在线设备推送 OTA 更新（v${res.target_version}），约 10 秒后自动重启生效`);
+      setTimeout(() => loadDevices(), 8000);
+    } catch (e: any) {
+      showToast(e.message || '推送更新失败');
+    }
   };
 
   const handleDeleteDevice = async (id: string) => {
@@ -494,6 +516,7 @@ export default function App() {
         {tab === 'devices' && (
           <DeviceList
             devices={devices}
+            latestVersion={latestVersion}
             relayOk={relayOk}
             activeRelayName={activeRelayName}
             isFallbackDO={isFallbackDO}
@@ -503,6 +526,7 @@ export default function App() {
             onConnect={(dev, mode) => openSessionInNewTab(dev, mode)}
             onConnectVNC={(dev, port) => openSessionInNewTab(dev, 'vnc', port || 5900)}
             onConnectRDP={(dev, port) => handleConnectRDP(dev, port || 3389)}
+            onPushUpdate={handlePushUpdate}
             onOpenServices={(devId) => {
               setSelectedServiceDeviceId(devId);
               setTab('services');

@@ -497,6 +497,44 @@ func (h *Hub) HandleJumpDeployMsg(msg SignalMessage) {
 	}
 }
 
+func (h *Hub) PushAgentUpdate(deviceIDs []string, ownerID, targetVersion, controlURL string) []string {
+	filterID := make(map[string]bool, len(deviceIDs))
+	for _, id := range deviceIDs {
+		if id != "" {
+			filterID[id] = true
+		}
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"target_version": targetVersion,
+		"control_url":    controlURL,
+	})
+
+	h.mu.RLock()
+	targets := make([]*AgentConn, 0, len(h.agents))
+	for _, a := range h.agents {
+		if len(filterID) > 0 && !filterID[a.DeviceID] {
+			continue
+		}
+		if ownerID != "" && a.OwnerID != ownerID {
+			continue
+		}
+		targets = append(targets, a)
+	}
+	h.mu.RUnlock()
+
+	pushed := make([]string, 0, len(targets))
+	for _, a := range targets {
+		if err := a.Send(SignalMessage{
+			Type:     "update_agent",
+			DeviceID: a.DeviceID,
+			Payload:  payload,
+		}); err == nil {
+			pushed = append(pushed, a.DeviceID)
+		}
+	}
+	return pushed
+}
+
 func (h *Hub) Stats() (int, int) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

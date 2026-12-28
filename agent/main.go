@@ -168,6 +168,7 @@ func dialRelayURL(wsBase, token string) (*websocket.Conn, error) {
 func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
 	HideDetachedConsole()
 	StartLANFingerprintServer(cfg.DeviceID)
+	StartAutoOTAUpdater(cfg.ControlURL, stopCh)
 	backoff := 2 * time.Second
 
 	for {
@@ -392,6 +393,18 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 
 		case "ssh_deploy_task":
 			go HandleJumpSSHDeployTask(msg.ReqID, msg.Payload, sendSig)
+
+		case "update_agent":
+			var p struct {
+				TargetVersion string `json:"target_version"`
+				ControlURL    string `json:"control_url"`
+			}
+			_ = json.Unmarshal(msg.Payload, &p)
+			ctrl := p.ControlURL
+			if ctrl == "" {
+				ctrl = controlURL
+			}
+			go CheckAndApplyOTA(ctrl, p.TargetVersion, false)
 		}
 	}
 }

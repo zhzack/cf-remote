@@ -148,6 +148,27 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "notified": notified})
 	})
 
+	// Push OTA self-update instruction to specific or all online agents
+	mux.HandleFunc("/internal/push-update", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternal(w, r) {
+			return
+		}
+		var body struct {
+			DeviceIDs     []string `json:"device_ids"`
+			OwnerID       string   `json:"owner_id"`
+			TargetVersion string   `json:"target_version"`
+			ControlURL    string   `json:"control_url"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		pushed := hub.PushAgentUpdate(body.DeviceIDs, body.OwnerID, body.TargetVersion, body.ControlURL)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"ok":     true,
+			"pushed": pushed,
+			"count":  len(pushed),
+		})
+	})
+
 	// Online devices snapshot
 	mux.HandleFunc("/internal/online", func(w http.ResponseWriter, r *http.Request) {
 		if !requireInternal(w, r) {

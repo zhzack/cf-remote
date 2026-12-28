@@ -18,11 +18,13 @@ import {
   Zap,
   Copy,
   ExternalLink,
+  ArrowUpCircle,
 } from 'lucide-react';
 import { DeviceItem } from '../types';
 
 interface Props {
   devices: DeviceItem[];
+  latestVersion?: string;
   relayOk: boolean;
   activeRelayName: string;
   isFallbackDO: boolean;
@@ -32,6 +34,7 @@ interface Props {
   onConnect: (device: DeviceItem, mode: 'full' | 'terminal' | 'ssh') => void;
   onConnectVNC: (device: DeviceItem, port?: number) => void;
   onConnectRDP: (device: DeviceItem, port?: number) => void;
+  onPushUpdate: (deviceId?: string) => Promise<void>;
   onOpenServices: (deviceId: string) => void;
   onUpdateDevice: (
     id: string,
@@ -62,8 +65,23 @@ function osLabel(os: string): string {
   }
 }
 
+function isOlderVersion(cur: string, latest: string): boolean {
+  if (!cur || !latest) return false;
+  const a = cur.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const b = latest.replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i++) {
+    const va = a[i] || 0;
+    const vb = b[i] || 0;
+    if (va < vb) return true;
+    if (va > vb) return false;
+  }
+  return false;
+}
+
 export const DeviceList: React.FC<Props> = ({
   devices,
+  latestVersion = '',
   relayOk,
   activeRelayName,
   isFallbackDO,
@@ -73,6 +91,7 @@ export const DeviceList: React.FC<Props> = ({
   onConnect,
   onConnectVNC,
   onConnectRDP,
+  onPushUpdate,
   onOpenServices,
   onUpdateDevice,
   onDeleteDevice,
@@ -86,6 +105,7 @@ export const DeviceList: React.FC<Props> = ({
   const [editRemark, setEditRemark] = useState('');
   const [editSshPort, setEditSshPort] = useState(22);
   const [copiedId, setCopiedId] = useState('');
+  const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [lanProbe, setLanProbe] = useState<Record<string, { ip: string; rtt_ms: number; self?: boolean }>>({});
 
   // Real-time local LAN verification via loopback agent (http://127.0.0.1:18799/_rc_lan_probe),
@@ -142,6 +162,18 @@ export const DeviceList: React.FC<Props> = ({
   });
 
   const onlineCount = devices.filter((d) => d.online).length;
+  const outdatedOnlineCount = devices.filter(
+    (d) => d.online && latestVersion && isOlderVersion(d.agent_version, latestVersion)
+  ).length;
+
+  const triggerUpdate = async (deviceId?: string) => {
+    setUpdatingId(deviceId || '__all__');
+    try {
+      await onPushUpdate(deviceId);
+    } finally {
+      setTimeout(() => setUpdatingId(null), 1500);
+    }
+  };
 
   const startEdit = (d: DeviceItem) => {
     setEditingId(d.id);
@@ -192,6 +224,17 @@ export const DeviceList: React.FC<Props> = ({
           <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs border border-slate-700/80 bg-slate-800/60 text-slate-300">
             在线 <span className="font-semibold text-emerald-400">{onlineCount}</span> / {devices.length} 台
           </div>
+          {outdatedOnlineCount > 0 && (
+            <button
+              onClick={() => triggerUpdate()}
+              disabled={updatingId === '__all__'}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium border border-amber-500/40 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 transition"
+              title={`向 ${outdatedOnlineCount} 台旧版在线设备推送 OTA 更新至 v${latestVersion}`}
+            >
+              <ArrowUpCircle className={`w-3.5 h-3.5 ${updatingId === '__all__' ? 'animate-bounce' : ''}`} />
+              一键推送更新 v{latestVersion} ({outdatedOnlineCount})
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -318,6 +361,20 @@ export const DeviceList: React.FC<Props> = ({
                           <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-300">
                             {d.group_name || '默认分组'}
                           </span>
+                          {d.agent_version && (
+                            <span className="font-mono text-[11px] text-slate-500">v{d.agent_version}</span>
+                          )}
+                          {d.online && latestVersion && isOlderVersion(d.agent_version, latestVersion) && (
+                            <button
+                              onClick={() => triggerUpdate(d.id)}
+                              disabled={updatingId === d.id}
+                              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-[10px] text-amber-300 transition"
+                              title={`推送 OTA 自动升级到 v${latestVersion}`}
+                            >
+                              <ArrowUpCircle className="w-2.5 h-2.5" />
+                              {updatingId === d.id ? '推送中...' : `升级 v${latestVersion}`}
+                            </button>
+                          )}
                           {d.via_edge_do && (
                             <span className="px-1.5 py-0.2 rounded bg-violet-500/15 text-violet-300">应急 DO</span>
                           )}

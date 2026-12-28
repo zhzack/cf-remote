@@ -1020,6 +1020,84 @@ devicesRouter.delete('/:id/credentials', requireAuth, async (c) => {
   return c.json({ ok: true });
 });
 
+let cachedLatestTag = '';
+let cachedLatestAt = 0;
+
+async function resolveLatestReleaseVersion(env: Env): Promise<string> {
+  if (cachedLatestTag && Date.now() - cachedLatestAt < 120_000) {
+    return cachedLatestTag;
+  }
+  const repo = env.GITHUB_REPO || 'zhzack/cf-remote';
+  try {
+    const resp = await fetch(`https://github.com/${repo}/releases/latest`, {
+      headers: { 'User-Agent': 'cf-remote-worker/0.3' },
+      redirect: 'manual',
+    });
+    const loc = resp.headers.get('location') || '';
+    const m = loc.match(/\/releases\/tag\/([^/?#]+)/);
+    if (m && m[1]) {
+      cachedLatestTag = m[1].replace(/^v/i, '');
+      cachedLatestAt = Date.now();
+      return cachedLatestTag;
+    }
+  } catch {}
+  return cachedLatestTag || '0.3.0';
+}
+
+// 10d. Latest agent release version (public for agents' auto-OTA check & Web UI version badge)
+devicesRouter.get('/latest-version', async (c) => {
+  const version = await resolveLatestReleaseVersion(c.env);
+  return c.json({ version, tag: `v${version}` });
+});
+
+// 10e. Push OTA update to a single device or all online devices owned by current user
+devicesRouter.post('/push-update', requireAuth, async (c) => {
+  const user = c.get('user');
+  const body = await c.req.json().catch(() => ({}));
+  const deviceIds: string[] = Array.isArray(body.device_ids)
+    ? body.device_ids.map(String)
+    : body.device_id
+    ? [String(body.device_id)]
+    : [];
+
+  const origin = new URL(c.req.url).origin;
+  const [active, latestVer] = await Promise.all([
+    getActiveRelayConfig(c.env, origin),
+    resolveLatestReleaseVersion(c.env),
+  ]);
+  const targetVersion = String(body.target_version || latestVer || '').replace(/^v/i, '');
+
+  const pushed: string[] = [];
+  if (!active.isFallbackDO) {
+    try {
+      const res = await fetch(`${active.httpUrl}/internal/push-update`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Relay-Secret': active.relaySecret,
+        },
+        body: JSON.stringify({
+          device_ids: deviceIds,
+          owner_id: user.id,
+          target_version: targetVersion,
+          control_url: origin,
+        }),
+      });
+      if (res.ok) {
+        const data: any = await res.json().catch(() => ({}));
+        if (Array.isArray(data.pushed)) pushed.push(...data.pushed);
+      }
+    } catch {}
+  }
+
+  return c.json({
+    ok: true,
+    target_version: targetVersion,
+    pushed,
+    count: pushed.length,
+  });
+});
+
 // 11. Audit logs
 devicesRouter.get('/audit', requireAuth, async (c) => {
   const user = c.get('user');

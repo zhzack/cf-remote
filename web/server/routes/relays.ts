@@ -203,21 +203,40 @@ relaysRouter.post('/:id/sync-release', requireAuth, async (c) => {
   }
 });
 
-// 5. GitHub Actions release webhook endpoint to auto-sync active ECS cache
+// 5. GitHub Actions release webhook endpoint to auto-sync active ECS cache & push OTA update to all online agents
 relaysRouter.post('/ci-sync', async (c) => {
   const active = await getActiveRelayConfig(c.env);
   if (c.req.header('X-Sync-Secret') !== active.relaySecret) {
     return c.json({ error: 'unauthorized' }, 401);
   }
   const body = await c.req.json().catch(() => ({}));
+  const tag = String(body.tag || 'latest').trim();
+  const origin = new URL(c.req.url).origin;
   if (active.isFallbackDO) return c.json({ ok: true, skipped: 'emergency_do' });
   try {
     const res = await fetch(`${active.httpUrl}/internal/sync-release`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Relay-Secret': active.relaySecret },
-      body: JSON.stringify({ tag: body.tag || 'latest' }),
+      body: JSON.stringify({ tag }),
     });
-    return c.json(await res.json().catch(() => ({ ok: res.ok })));
+    const syncData: any = await res.json().catch(() => ({ ok: res.ok }));
+
+    // Automatically push OTA update to all online agents after release sync!
+    let pushedCount = 0;
+    try {
+      const pushRes = await fetch(`${active.httpUrl}/internal/push-update`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Relay-Secret': active.relaySecret },
+        body: JSON.stringify({
+          target_version: tag.replace(/^v/i, ''),
+          control_url: origin,
+        }),
+      });
+      const pushData: any = await pushRes.json().catch(() => ({}));
+      pushedCount = pushData.count || 0;
+    } catch {}
+
+    return c.json({ ...syncData, ota_pushed_count: pushedCount });
   } catch (e: any) {
     return c.json({ ok: false, error: e.message }, 502);
   }
