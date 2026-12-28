@@ -67,9 +67,13 @@ jobs:
           files: release-assets/*
 
       - name: Notify Control Plane to Sync Active ECS Cache
-        if: ${{ secrets.CONTROL_SYNC_URL != '' && secrets.CONTROL_SYNC_SECRET != '' }}
+        env:
+          SYNC_URL: ${{ secrets.CONTROL_SYNC_URL }}
+          SYNC_SECRET: ${{ secrets.CONTROL_SYNC_SECRET }}
         run: |
-          curl -fsSL -X POST "${{ secrets.CONTROL_SYNC_URL }}" \
-            -H "X-Sync-Secret: ${{ secrets.CONTROL_SYNC_SECRET }}" \
-            -H "Content-Type: application/json" \
-            -d "{\"tag\":\"${{ steps.meta.outputs.tag }}\"}" || true
+          if [ -n "$SYNC_URL" ] && [ -n "$SYNC_SECRET" ]; then
+            curl -fsSL -X POST "$SYNC_URL" \
+              -H "X-Sync-Secret: $SYNC_SECRET" \
+              -H "Content-Type: application/json" \
+              -d "{\"tag\":\"${{ steps.meta.outputs.tag }}\"}" || true
+          fi
