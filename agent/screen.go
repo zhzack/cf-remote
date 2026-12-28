@@ -14,10 +14,8 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"regexp"
 	"runtime"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
@@ -122,7 +120,9 @@ func (vs *VideoStreamer) run(ctx context.Context, cfg VideoConfig) {
 	}
 	sc := screens[cfg.Display]
 
-	useH264 := (cfg.Mode == "h264" || cfg.Mode == "auto") && HasFFmpeg() && vs.videoTrack != nil
+	// On macOS, ffmpeg avfoundation probes audio/camera devices and triggers Microphone/Camera TCC popups.
+	// Use ffmpeg H.264 on Windows (gdigrab) and Linux (x11grab); on macOS use native screencapture JPEG (only uses Screen Recording).
+	useH264 := runtime.GOOS != "darwin" && (cfg.Mode == "h264" || cfg.Mode == "auto") && HasFFmpeg() && vs.videoTrack != nil
 	if useH264 {
 		log.Printf("[Video] Starting H.264 ffmpeg stream display=%d (%dx%d) fps=%d scale=%.2f",
 			cfg.Display, sc.Width, sc.Height, cfg.FPS, cfg.Scale)
@@ -298,33 +298,6 @@ func sampleImageHash(img image.Image) uint64 {
 	return h.Sum64()
 }
 
-var darwinAVScreenRe = regexp.MustCompile(`\[(\d+)\]\s+Capture screen\s+(\d+)`)
-
-func detectDarwinAVFoundationScreenIndex(ffmpegBin string, displayIdx int) int {
-	cmd := exec.Command(ffmpegBin, "-f", "avfoundation", "-list_devices", "true", "-i", "")
-	out, _ := cmd.CombinedOutput()
-	fallback := -1
-	for _, line := range strings.Split(string(out), "\n") {
-		m := darwinAVScreenRe.FindStringSubmatch(line)
-		if len(m) == 3 {
-			avIdx, err1 := strconv.Atoi(m[1])
-			scNum, err2 := strconv.Atoi(m[2])
-			if err1 == nil && err2 == nil {
-				if fallback < 0 {
-					fallback = avIdx
-				}
-				if scNum == displayIdx {
-					return avIdx
-				}
-			}
-		}
-	}
-	if fallback >= 0 {
-		return fallback
-	}
-	return displayIdx
-}
-
 // runFFmpegH264 uses bundled or system ffmpeg to capture and stream H.264 Annex-B into the WebRTC VideoTrack.
 func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg VideoConfig) error {
 	ffmpegBin := ResolveFFmpegPath()
@@ -351,15 +324,6 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 			"-offset_y", strconv.Itoa(sc.Y),
 			"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 			"-i", "desktop",
-		}
-	case "darwin":
-		avIdx := detectDarwinAVFoundationScreenIndex(ffmpegBin, cfg.Display)
-		args = []string{
-			"-f", "avfoundation",
-			"-framerate", fpsStr,
-			"-capture_cursor", "1",
-			"-pix_fmt", "uyvy422",
-			"-i", fmt.Sprintf("%d:none", avIdx),
 		}
 	default: // linux
 		displayEnv := os.Getenv("DISPLAY")

@@ -3,9 +3,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ var (
 	macLogicalAt   time.Time
 	macCliclickBin string
 	macCliclickSet bool
+	macResRe       = regexp.MustCompile(`(\d+)\s*x\s*(\d+)`)
 )
 
 func findCliclick() string {
@@ -41,31 +44,46 @@ func findCliclick() string {
 	return ""
 }
 
+// getMacLogicalBounds reads display logical resolution via system_profiler (zero AppleEvents/Finder TCC prompts!).
 func getMacLogicalBounds() (int, int) {
 	macLogicalMu.Lock()
-	if macLogicalW > 0 && macLogicalH > 0 && time.Since(macLogicalAt) < 30*time.Second {
+	if macLogicalW > 0 && macLogicalH > 0 && time.Since(macLogicalAt) < 60*time.Second {
 		w, h := macLogicalW, macLogicalH
 		macLogicalMu.Unlock()
 		return w, h
 	}
 	macLogicalMu.Unlock()
 
-	// Finder desktop bounds return logical points (matching cliclick coordinates even on Retina 2x displays)
-	out, err := exec.Command("/usr/bin/osascript", "-e", `tell application "Finder" to get bounds of window of desktop`).Output()
+	out, err := exec.Command("/usr/sbin/system_profiler", "SPDisplaysDataType", "-json").Output()
 	if err == nil {
-		parts := strings.Split(strings.TrimSpace(string(out)), ",")
-		if len(parts) == 4 {
-			x0, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
-			y0, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
-			x1, _ := strconv.Atoi(strings.TrimSpace(parts[2]))
-			y1, _ := strconv.Atoi(strings.TrimSpace(parts[3]))
-			if x1-x0 > 0 && y1-y0 > 0 {
-				macLogicalMu.Lock()
-				macLogicalW = x1 - x0
-				macLogicalH = y1 - y0
-				macLogicalAt = time.Now()
-				macLogicalMu.Unlock()
-				return x1 - x0, y1 - y0
+		var parsed struct {
+			SPDisplaysDataType []struct {
+				Ndrvs []struct {
+					UIRes string `json:"_spdisplays_resolution"`
+					Res   string `json:"_spdisplays_pixels"`
+				} `json:"spdisplays_ndrvs"`
+			} `json:"SPDisplaysDataType"`
+		}
+		if json.Unmarshal(out, &parsed) == nil {
+			for _, gpu := range parsed.SPDisplaysDataType {
+				for _, drv := range gpu.Ndrvs {
+					raw := drv.UIRes
+					if raw == "" {
+						raw = drv.Res
+					}
+					if m := macResRe.FindStringSubmatch(raw); len(m) == 3 {
+						w, _ := strconv.Atoi(m[1])
+						h, _ := strconv.Atoi(m[2])
+						if w > 0 && h > 0 {
+							macLogicalMu.Lock()
+							macLogicalW = w
+							macLogicalH = h
+							macLogicalAt = time.Now()
+							macLogicalMu.Unlock()
+							return w, h
+						}
+					}
+				}
 			}
 		}
 	}
@@ -116,46 +134,64 @@ func InjectMouseButton(displayIdx int, btn string, down bool, nx, ny float64) {
 }
 
 func InjectMouseWheel(dx, dy int) {
-	// Optional: requires cliclick or CGEvent helper on macOS
+	// Optional on macOS
 }
 
+// Use cliclick instead of osascript/System Events so macOS NEVER pops up kTCCServiceAppleEvents dialogs!
 func InjectKey(code, key string, down bool) {
 	if !down {
 		return
 	}
-	if len(key) == 1 {
-		esc := strings.ReplaceAll(key, `"`, `\"`)
-		_ = exec.Command("osascript", "-e", fmt.Sprintf(`tell application "System Events" to keystroke "%s"`, esc)).Run()
+	bin := findCliclick()
+	if bin == "" {
 		return
 	}
-	var keyCode int
+	if len(key) == 1 && code != "Space" {
+		_ = exec.Command(bin, "t:"+key).Run()
+		return
+	}
+	var kp string
 	switch code {
 	case "Enter", "NumpadEnter":
-		keyCode = 36
+		kp = "return"
 	case "Tab":
-		keyCode = 48
+		kp = "tab"
 	case "Space":
-		keyCode = 49
+		kp = "space"
 	case "Backspace":
-		keyCode = 51
+		kp = "delete"
+	case "Delete":
+		kp = "fwd-delete"
 	case "Escape":
-		keyCode = 53
+		kp = "esc"
 	case "ArrowLeft":
-		keyCode = 123
+		kp = "arrow-left"
 	case "ArrowRight":
-		keyCode = 124
+		kp = "arrow-right"
 	case "ArrowDown":
-		keyCode = 125
+		kp = "arrow-down"
 	case "ArrowUp":
-		keyCode = 126
+		kp = "arrow-up"
+	case "Home":
+		kp = "home"
+	case "End":
+		kp = "end"
+	case "PageUp":
+		kp = "page-up"
+	case "PageDown":
+		kp = "page-down"
 	default:
 		return
 	}
-	_ = exec.Command("osascript", "-e", fmt.Sprintf(`tell application "System Events" to key code %d`, keyCode)).Run()
+	_ = exec.Command(bin, "kp:"+kp).Run()
 }
 
 func InjectHotkey(keys []string) {
 	if len(keys) == 0 {
+		return
+	}
+	bin := findCliclick()
+	if bin == "" {
 		return
 	}
 	var mods []string
@@ -163,25 +199,48 @@ func InjectHotkey(keys []string) {
 	for _, k := range keys {
 		switch strings.ToLower(k) {
 		case "cmd", "meta", "win":
-			mods = append(mods, "command down")
+			mods = append(mods, "cmd")
 		case "ctrl", "control":
-			mods = append(mods, "control down")
+			mods = append(mods, "ctrl")
 		case "alt", "option":
-			mods = append(mods, "option down")
+			mods = append(mods, "alt")
 		case "shift":
-			mods = append(mods, "shift down")
+			mods = append(mods, "shift")
 		default:
 			mainKey = strings.ToLower(k)
 		}
 	}
-	if mainKey != "" {
-		script := fmt.Sprintf(`tell application "System Events" to keystroke "%s" using {%s}`, mainKey, strings.Join(mods, ", "))
-		_ = exec.Command("osascript", "-e", script).Run()
+	var args []string
+	if len(mods) > 0 {
+		args = append(args, "kd:"+strings.Join(mods, ","))
+	}
+	switch mainKey {
+	case "":
+	case "enter", "return":
+		args = append(args, "kp:return")
+	case "tab":
+		args = append(args, "kp:tab")
+	case "esc", "escape":
+		args = append(args, "kp:esc")
+	case "backspace":
+		args = append(args, "kp:delete")
+	case "space":
+		args = append(args, "kp:space")
+	default:
+		if len(mainKey) == 1 {
+			args = append(args, "t:"+mainKey)
+		}
+	}
+	if len(mods) > 0 {
+		args = append(args, "ku:"+strings.Join(mods, ","))
+	}
+	if len(args) > 0 {
+		_ = exec.Command(bin, args...).Run()
 	}
 }
 
 func SetClipboardText(text string) {
-	cmd := exec.Command("pbcopy")
+	cmd := exec.Command("/usr/bin/pbcopy")
 	cmd.Stdin = strings.NewReader(text)
 	_ = cmd.Run()
 }

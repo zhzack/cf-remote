@@ -41,14 +41,20 @@ func handleWindowsService(action, exePath string) error {
 	taskName := "CFRemoteAgent"
 	switch action {
 	case "install":
+		// Write a zero-flash hidden VBS launcher so Windows never opens a console window on logon
+		cfgPath := defaultConfigPath()
+		vbsPath := filepath.Join(filepath.Dir(exePath), "start-agent.vbs")
+		vbs := fmt.Sprintf("CreateObject(\"WScript.Shell\").Run \"\"\"%s\"\" -config \"\"%s\"\"\", 0, False\r\n", exePath, cfgPath)
+		_ = os.WriteFile(vbsPath, []byte(vbs), 0o644)
+
 		// Register interactive user-logon Scheduled Task (Session 1 so screen capture & SendInput work!)
 		ps := fmt.Sprintf(`
-$action = New-ScheduledTaskAction -Execute '%s' -WorkingDirectory '%s'
+$action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"%s"' -WorkingDirectory '%s'
 $trigger = New-ScheduledTaskTrigger -AtLogOn
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit (New-TimeSpan -Days 3650)
 Register-ScheduledTask -TaskName '%s' -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName '%s'
-`, exePath, filepath.Dir(exePath), taskName, taskName)
+`, vbsPath, filepath.Dir(exePath), taskName, taskName)
 		out, err := exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("注册 Windows 计划任务失败: %v (%s)", err, string(out))

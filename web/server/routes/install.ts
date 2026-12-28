@@ -207,9 +207,12 @@ if ($AsService) {
   Write-Host "[cf-remote] Registering interactive user-session background startup..." -ForegroundColor Cyan
   & $BinPath service install
   if ($LASTEXITCODE -ne 0) {
-    Write-Host "[cf-remote] Falling back to HKCU Run startup (no Admin required)..." -ForegroundColor Yellow
-    Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" -Name "CFRemoteAgent" -Value "\`"$BinPath\`""
-    Start-Process -FilePath $BinPath -WorkingDirectory $InstallDir -WindowStyle Hidden
+    Write-Host "[cf-remote] Falling back to hidden HKCU Run startup (no Admin required, zero console window)..." -ForegroundColor Yellow
+    $CfgPath = Join-Path $env:USERPROFILE ".remote-agent\\config.json"
+    $VbsPath = Join-Path $InstallDir "start-agent.vbs"
+    Set-Content -Path $VbsPath -Value "CreateObject(\`"WScript.Shell\`").Run \`"\`"$BinPath\`" -config \`"$CfgPath\`"\`", 0, False" -Encoding ASCII
+    Set-ItemProperty -Path "HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run" -Name "CFRemoteAgent" -Value "wscript.exe \`"$VbsPath\`""
+    Start-Process -FilePath "wscript.exe" -ArgumentList "\`"$VbsPath\`"" -WorkingDirectory $InstallDir -WindowStyle Hidden
   }
   Write-Host "[cf-remote] Done! Agent is now running in background." -ForegroundColor Green
 } else {

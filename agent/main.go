@@ -166,6 +166,7 @@ func dialRelayURL(wsBase, token string) (*websocket.Conn, error) {
 }
 
 func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
+	HideDetachedConsole()
 	StartLANFingerprintServer(cfg.DeviceID)
 	backoff := 2 * time.Second
 
