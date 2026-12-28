@@ -232,9 +232,12 @@ func serveRelayConnection(conn *websocket.Conn, deviceID string, stopCh <-chan s
 		writeMu.Unlock()
 	}
 
+	initialInfo := CollectSysInfo()
+	lastScreenCount := len(initialInfo.Screens)
+	lastHasVNC := initialInfo.HasVNC
 	sendSig(SignalMessage{
 		Type:    "status",
-		Payload: mustJSON(CollectSysInfo()),
+		Payload: mustJSON(initialInfo),
 	})
 
 	var sessMu sync.Mutex
@@ -253,12 +256,22 @@ func serveRelayConnection(conn *websocket.Conn, deviceID string, stopCh <-chan s
 	defer close(done)
 
 	go func() {
-		hb := time.NewTicker(25 * time.Second)
+		hb := time.NewTicker(20 * time.Second)
 		defer hb.Stop()
 		for {
 			select {
 			case <-hb.C:
 				sendSig(SignalMessage{Type: "heartbeat"})
+				cur := CollectSysInfo()
+				if len(cur.Screens) != lastScreenCount || cur.HasVNC != lastHasVNC {
+					lastScreenCount = len(cur.Screens)
+					lastHasVNC = cur.HasVNC
+					log.Printf("[Agent] Capabilities changed (screens=%d has_vnc=%v), pushing updated status", lastScreenCount, lastHasVNC)
+					sendSig(SignalMessage{
+						Type:    "status",
+						Payload: mustJSON(cur),
+					})
+				}
 			case <-done:
 				return
 			case <-stopCh:

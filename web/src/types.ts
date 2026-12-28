@@ -32,6 +32,8 @@ export interface DeviceItem {
   ip_public: string;
   same_lan_hint: boolean;
   has_display: boolean;
+  has_vnc?: boolean;
+  has_rdp?: boolean;
   has_ffmpeg: boolean;
   screens: ScreenDesc[];
   cpu_cores: number;

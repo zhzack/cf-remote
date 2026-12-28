@@ -48,6 +48,8 @@ export interface DeviceRow {
   lan_port: number;
   ssh_port: number;
   has_display: number;
+  has_vnc: number;
+  has_rdp: number;
   has_ffmpeg: number;
   screens_json: string;
   agent_version: string;
@@ -99,6 +101,8 @@ export interface SysInfoPayload {
   lan_port?: number;
   ssh_port?: number;
   has_display?: boolean;
+  has_vnc?: boolean;
+  has_rdp?: boolean;
   has_ffmpeg?: boolean;
   screens?: ScreenDesc[];
   agent_version?: string;

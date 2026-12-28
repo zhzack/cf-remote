@@ -292,14 +292,16 @@ export default function App() {
           {dedicatedDevice && (
             <>
               <div className="grid grid-cols-2 gap-2.5">
-                <button
-                  disabled={!dedicatedDevice.online}
-                  onClick={() => handleConnectVNC(dedicatedDevice, 5900)}
-                  className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-semibold transition"
-                >
-                  <Monitor className="w-4 h-4" />
-                  网页原生 VNC
-                </button>
+                {dedicatedDevice.has_vnc && (
+                  <button
+                    disabled={!dedicatedDevice.online}
+                    onClick={() => handleConnectVNC(dedicatedDevice, 5900)}
+                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                  >
+                    <Monitor className="w-4 h-4" />
+                    网页原生 VNC
+                  </button>
+                )}
                 <button
                   disabled={!dedicatedDevice.online}
                   onClick={() => handleConnect(dedicatedDevice, 'ssh')}

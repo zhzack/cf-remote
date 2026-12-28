@@ -61,6 +61,38 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
   const controlCapturedRef = useRef<boolean>(controlCaptured);
   controlCapturedRef.current = controlCaptured;
 
+  // Mobile / Touch control state (Touchpad mode with virtual cursor vs Direct touch mode)
+  const isTouchDevice = typeof window !== 'undefined' && ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+  const [touchMode, setTouchMode] = useState<'touchpad' | 'direct'>('touchpad');
+  const [showMobileBar, setShowMobileBar] = useState<boolean>(isTouchDevice);
+  const [mobileKbText, setMobileKbText] = useState('');
+  const [showMobileKb, setShowMobileKb] = useState(false);
+  const [virtualCursor, setVirtualCursor] = useState<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
+  const virtualCursorRef = useRef<{ x: number; y: number }>({ x: 0.5, y: 0.5 });
+  const touchStateRef = useRef<{
+    count: number;
+    startTime: number;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: number;
+    dragging: boolean;
+    longPressTimer: number | null;
+    lastTapTime: number;
+  }>({
+    count: 0,
+    startTime: 0,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    moved: 0,
+    dragging: false,
+    longPressTimer: null,
+    lastTapTime: 0,
+  });
+
   const [showSettings, setShowSettings] = useState(false);
   const [showClipboard, setShowClipboard] = useState(false);
   const [showHotkeys, setShowHotkeys] = useState(false);
@@ -251,22 +283,161 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     clientRef.current?.sendMouseWheel(dx, dy);
   };
 
+  const updateVirtualCursor = (nx: number, ny: number) => {
+    const cx = Math.min(1, Math.max(0, nx));
+    const cy = Math.min(1, Math.max(0, ny));
+    virtualCursorRef.current = { x: cx, y: cy };
+    setVirtualCursor({ x: cx, y: cy });
+    clientRef.current?.sendMouseMove(cx, cy);
+  };
+
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (!controlCapturedRef.current || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const pt = getNormalizedCoords(t.clientX, t.clientY);
-    if (pt) {
-      clientRef.current?.sendMouseMove(pt.x, pt.y);
-      clientRef.current?.sendMouseButton('left', true, pt.x, pt.y);
+    if (!controlCapturedRef.current) return;
+    setShowMobileBar(true);
+    const ts = touchStateRef.current;
+    if (ts.longPressTimer) {
+      window.clearTimeout(ts.longPressTimer);
+      ts.longPressTimer = null;
+    }
+
+    ts.count = e.touches.length;
+    ts.startTime = performance.now();
+    ts.moved = 0;
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      ts.startX = t.clientX;
+      ts.startY = t.clientY;
+      ts.lastX = t.clientX;
+      ts.lastY = t.clientY;
+
+      if (touchMode === 'direct') {
+        const pt = getNormalizedCoords(t.clientX, t.clientY);
+        if (pt) {
+          updateVirtualCursor(pt.x, pt.y);
+          clientRef.current?.sendMouseButton('left', true, pt.x, pt.y);
+          ts.dragging = true;
+          ts.longPressTimer = window.setTimeout(() => {
+            if (ts.moved < 10) {
+              clientRef.current?.sendMouseButton('left', false, pt.x, pt.y);
+              clientRef.current?.sendMouseButton('right', true, pt.x, pt.y);
+              clientRef.current?.sendMouseButton('right', false, pt.x, pt.y);
+              ts.dragging = false;
+            }
+          }, 520);
+        }
+      } else {
+        // Touchpad mode: double-tap and hold starts left-button drag!
+        if (ts.startTime - ts.lastTapTime < 280) {
+          const cur = virtualCursorRef.current;
+          clientRef.current?.sendMouseButton('left', true, cur.x, cur.y);
+          ts.dragging = true;
+        }
+      }
+    } else if (e.touches.length === 2) {
+      if (ts.dragging) {
+        const cur = virtualCursorRef.current;
+        clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+        ts.dragging = false;
+      }
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      ts.startX = midX;
+      ts.startY = midY;
+      ts.lastX = midX;
+      ts.lastY = midY;
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (!controlCapturedRef.current) return;
+    const ts = touchStateRef.current;
+    const el = usingH264 ? videoRef.current : canvasRef.current;
+    const rect = el?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const dx = t.clientX - ts.lastX;
+      const dy = t.clientY - ts.lastY;
+      ts.moved += Math.hypot(dx, dy);
+      ts.lastX = t.clientX;
+      ts.lastY = t.clientY;
+
+      if (ts.moved > 10 && ts.longPressTimer) {
+        window.clearTimeout(ts.longPressTimer);
+        ts.longPressTimer = null;
+      }
+
+      if (touchMode === 'direct') {
+        const pt = getNormalizedCoords(t.clientX, t.clientY);
+        if (pt) updateVirtualCursor(pt.x, pt.y);
+      } else {
+        // Touchpad relative movement with comfortable 1.45x pointer acceleration
+        const cur = virtualCursorRef.current;
+        const sens = 1.45;
+        updateVirtualCursor(cur.x + (dx * sens) / rect.width, cur.y + (dy * sens) / rect.height);
+      }
+    } else if (e.touches.length === 2) {
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      const dx = midX - ts.lastX;
+      const dy = midY - ts.lastY;
+      ts.moved += Math.hypot(dx, dy);
+      ts.lastX = midX;
+      ts.lastY = midY;
+      if (Math.abs(dy) > 3) {
+        clientRef.current?.sendMouseWheel(0, dy > 0 ? 120 : -120);
+      }
     }
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
     if (!controlCapturedRef.current) return;
-    const t = e.changedTouches[0];
-    if (!t) return;
-    const pt = getNormalizedCoords(t.clientX, t.clientY);
-    if (pt) clientRef.current?.sendMouseButton('left', false, pt.x, pt.y);
+    const ts = touchStateRef.current;
+    if (ts.longPressTimer) {
+      window.clearTimeout(ts.longPressTimer);
+      ts.longPressTimer = null;
+    }
+
+    const elapsed = performance.now() - ts.startTime;
+    const cur = virtualCursorRef.current;
+
+    if (ts.dragging && e.touches.length === 0) {
+      clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+      ts.dragging = false;
+      return;
+    }
+
+    if (touchMode === 'touchpad' && e.touches.length === 0 && elapsed < 260 && ts.moved < 12) {
+      if (ts.count >= 2) {
+        // 2-finger tap -> Right click
+        clientRef.current?.sendMouseButton('right', true, cur.x, cur.y);
+        clientRef.current?.sendMouseButton('right', false, cur.x, cur.y);
+      } else {
+        // 1-finger tap -> Left click at virtual cursor
+        clientRef.current?.sendMouseButton('left', true, cur.x, cur.y);
+        clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+        ts.lastTapTime = performance.now();
+      }
+    }
+  };
+
+  const sendMobileText = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!mobileKbText) return;
+    // ASCII text can be typed key-by-key; Unicode/Chinese uses clipboard sync + Ctrl+V!
+    if (/^[\x20-\x7e]+$/.test(mobileKbText)) {
+      for (const ch of mobileKbText) {
+        clientRef.current?.sendKey('', ch, true);
+        clientRef.current?.sendKey('', ch, false);
+      }
+    } else {
+      clientRef.current?.sendClipboard(mobileKbText);
+      setTimeout(() => clientRef.current?.sendHotkey(['ctrl', 'v']), 120);
+    }
+    setMobileKbText('');
+    setShowMobileKb(false);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -826,12 +997,13 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
             onKeyDown={handleKeyDown}
             onKeyUp={handleKeyUp}
             onTouchStart={handleTouchStart}
+            onTouchMove={handleTouchMove}
             onTouchEnd={handleTouchEnd}
             className={`${
               activeView === 'split'
                 ? 'flex-1 md:w-3/5 min-w-0 border-b md:border-b-0 md:border-r border-slate-800'
                 : 'flex-1 min-w-0'
-            } relative flex items-center justify-center bg-black overflow-hidden outline-none ${
+            } relative flex items-center justify-center bg-black overflow-hidden outline-none touch-none ${
               controlCaptured ? 'cursor-crosshair' : 'cursor-default'
             }`}
           >
@@ -842,17 +1014,38 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
               </div>
             )}
 
-            <video
-              ref={videoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`max-w-full max-h-full object-contain ${usingH264 ? 'block' : 'hidden'}`}
-            />
-            <canvas
-              ref={canvasRef}
-              className={`max-w-full max-h-full object-contain ${usingH264 ? 'hidden' : 'block'}`}
-            />
+            <div className="relative inline-flex max-w-full max-h-full items-center justify-center">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                muted
+                className={`max-w-full max-h-full object-contain ${usingH264 ? 'block' : 'hidden'}`}
+              />
+              <canvas
+                ref={canvasRef}
+                className={`max-w-full max-h-full object-contain ${usingH264 ? 'hidden' : 'block'}`}
+              />
+              {/* Virtual pointer overlay in Mobile Touchpad Mode */}
+              {showMobileBar && touchMode === 'touchpad' && isConnected && (
+                <div
+                  style={{
+                    left: `${virtualCursor.x * 100}%`,
+                    top: `${virtualCursor.y * 100}%`,
+                  }}
+                  className="pointer-events-none absolute -translate-x-1 -translate-y-1 z-20"
+                >
+                  <svg width="22" height="22" viewBox="0 0 24 24" className="drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
+                    <path
+                      d="M4 2 L4 20 L9 15 L13 22 L16 20.5 L12 13.5 L19 13.5 Z"
+                      fill="#38bdf8"
+                      stroke="#ffffff"
+                      strokeWidth="1.8"
+                    />
+                  </svg>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -876,6 +1069,105 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           </div>
         )}
       </div>
+
+      {/* Mobile Touch Control Bar (Touchpad/Direct switch + Left/Right/DoubleClick + Keyboard + Shortcuts) */}
+      {activeView !== 'terminal' && showMobileBar && (
+        <div className="border-t border-slate-800 bg-[#0d1424] px-2.5 py-2 space-y-2 shrink-0">
+          {showMobileKb && (
+            <form onSubmit={sendMobileText} className="flex items-center gap-2">
+              <input
+                autoFocus
+                value={mobileKbText}
+                onChange={(e) => setMobileKbText(e.target.value)}
+                placeholder="输入英文或中文，点发送直接输入到远端..."
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-medium shrink-0"
+              >
+                发送
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowMobileKb(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-300"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </form>
+          )}
+          <div className="flex items-center gap-1.5 overflow-x-auto text-[11px]">
+            <button
+              onClick={() => setTouchMode((m) => (m === 'touchpad' ? 'direct' : 'touchpad'))}
+              className={`px-2.5 py-1.5 rounded-lg font-medium shrink-0 border ${
+                touchMode === 'touchpad'
+                  ? 'bg-sky-600 border-sky-500 text-white'
+                  : 'bg-emerald-600 border-emerald-500 text-white'
+              }`}
+            >
+              {touchMode === 'touchpad' ? '🖱️ 触控板' : '👆 直点'}
+            </button>
+            <button
+              onClick={() => {
+                const cur = virtualCursorRef.current;
+                clientRef.current?.sendMouseButton('left', true, cur.x, cur.y);
+                clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-100 border border-slate-700 shrink-0"
+            >
+              左键
+            </button>
+            <button
+              onClick={() => {
+                const cur = virtualCursorRef.current;
+                clientRef.current?.sendMouseButton('right', true, cur.x, cur.y);
+                clientRef.current?.sendMouseButton('right', false, cur.x, cur.y);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-100 border border-slate-700 shrink-0"
+            >
+              右键
+            </button>
+            <button
+              onClick={() => {
+                const cur = virtualCursorRef.current;
+                clientRef.current?.sendMouseButton('left', true, cur.x, cur.y);
+                clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+                setTimeout(() => {
+                  clientRef.current?.sendMouseButton('left', true, cur.x, cur.y);
+                  clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+                }, 60);
+              }}
+              className="px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-100 border border-slate-700 shrink-0"
+            >
+              双击
+            </button>
+            <button
+              onClick={() => setShowMobileKb((v) => !v)}
+              className="px-2.5 py-1.5 rounded-lg bg-violet-600/90 text-white shrink-0"
+            >
+              ⌨️ 键盘
+            </button>
+            {[
+              { label: 'Esc', keys: ['esc'] },
+              { label: 'Tab', keys: ['tab'] },
+              { label: 'Win', keys: ['win'] },
+              { label: '复制', keys: ['ctrl', 'c'] },
+              { label: '粘贴', keys: ['ctrl', 'v'] },
+              { label: '⌫', keys: ['backspace'] },
+              { label: '↵', keys: ['enter'] },
+            ].map((b) => (
+              <button
+                key={b.label}
+                onClick={() => clientRef.current?.sendHotkey(b.keys)}
+                className="px-2 py-1.5 rounded-lg bg-slate-800 text-slate-200 border border-slate-700/80 shrink-0"
+              >
+                {b.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

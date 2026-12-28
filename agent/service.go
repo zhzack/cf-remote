@@ -92,6 +92,8 @@ func handleDarwinService(action, exePath string) error {
   <key>Label</key><string>%s</string>
   <key>ProgramArguments</key>
   <array><string>%s</string><string>-config</string><string>%s</string></array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>StandardOutPath</key><string>%s</string>

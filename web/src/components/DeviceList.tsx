@@ -410,33 +410,33 @@ export const DeviceList: React.FC<Props> = ({
                   )}
                 </div>
 
-                {/* Action buttons */}
-                <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {/* Action buttons (only show Native VNC when target device actually has port 5900 open!) */}
+                <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
                   {d.has_display && (
                     <button
                       disabled={!d.online}
                       onClick={() => onConnect(d, 'full')}
-                      className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
+                      className="flex-1 min-w-[72px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
                     >
                       <Monitor className="w-3.5 h-3.5" />
                       桌面
                     </button>
                   )}
-                  <button
-                    disabled={!d.online}
-                    onClick={() => onConnectVNC(d, 5900)}
-                    className={`${
-                      d.has_display ? '' : 'col-span-2'
-                    } inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl bg-violet-600/90 hover:bg-violet-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition`}
-                    title="网页直连系统原生 VNC / macOS 屏幕共享 (5900)"
-                  >
-                    <Monitor className="w-3.5 h-3.5" />
-                    原生VNC
-                  </button>
+                  {d.has_vnc && (
+                    <button
+                      disabled={!d.online}
+                      onClick={() => onConnectVNC(d, 5900)}
+                      className="flex-1 min-w-[82px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-violet-600/90 hover:bg-violet-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
+                      title="网页直连系统原生 VNC / macOS 屏幕共享 (5900)"
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      原生VNC
+                    </button>
+                  )}
                   <button
                     disabled={!d.online}
                     onClick={() => onConnect(d, 'ssh')}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
+                    className="flex-1 min-w-[82px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-emerald-600/90 hover:bg-emerald-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
                   >
                     <Lock className="w-3.5 h-3.5" />
                     密码SSH
@@ -444,7 +444,7 @@ export const DeviceList: React.FC<Props> = ({
                   <button
                     disabled={!d.online}
                     onClick={() => onConnect(d, 'terminal')}
-                    className="inline-flex items-center justify-center gap-1 px-2 py-2 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700/80 disabled:opacity-40 text-slate-100 text-xs font-medium transition"
+                    className="flex-1 min-w-[72px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700/80 disabled:opacity-40 text-slate-100 text-xs font-medium transition"
                   >
                     <Terminal className="w-3.5 h-3.5" />
                     终端

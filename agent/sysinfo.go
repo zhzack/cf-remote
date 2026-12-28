@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -48,18 +49,34 @@ func DetectAllLANIPs() []string {
 	return out
 }
 
-func DetectLocalSSHPort() int {
-	c, err := net.DialTimeout("tcp", "127.0.0.1:22", 300*time.Millisecond)
+func DetectLocalPortOpen(port int) bool {
+	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 250*time.Millisecond)
 	if err == nil {
 		_ = c.Close()
+		return true
+	}
+	return false
+}
+
+func DetectLocalSSHPort() int {
+	if DetectLocalPortOpen(22) {
 		return 22
 	}
 	return 22
 }
 
 func HasFFmpeg() bool {
-	_, err := exec.LookPath("ffmpeg")
-	return err == nil
+	if _, err := exec.LookPath("ffmpeg"); err == nil {
+		return true
+	}
+	if runtime.GOOS == "darwin" {
+		for _, p := range []string{"/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"} {
+			if _, err := os.Stat(p); err == nil {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func CollectSysInfo() SysInfo {
@@ -74,6 +91,8 @@ func CollectSysInfo() SysInfo {
 		LANIPs:       DetectAllLANIPs(),
 		LANPort:      GetLANServerPort(),
 		SSHPort:      DetectLocalSSHPort(),
+		HasVNC:       DetectLocalPortOpen(5900),
+		HasRDP:       DetectLocalPortOpen(3389),
 		HasDisplay:   len(screens) > 0,
 		Screens:      screens,
 		HasFFmpeg:    HasFFmpeg(),

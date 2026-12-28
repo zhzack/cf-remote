@@ -133,6 +133,8 @@ devicesRouter.get('/', requireAuth, async (c) => {
         ip_public: publicIp,
         same_lan_hint: sameLanHint,
         has_display: live?.sysinfo?.has_display !== undefined ? live.sysinfo.has_display : row.has_display === 1,
+        has_vnc: live?.sysinfo?.has_vnc !== undefined ? live.sysinfo.has_vnc : row.has_vnc === 1,
+        has_rdp: live?.sysinfo?.has_rdp !== undefined ? live.sysinfo.has_rdp : row.has_rdp === 1,
         has_ffmpeg: live?.sysinfo?.has_ffmpeg !== undefined ? live.sysinfo.has_ffmpeg : row.has_ffmpeg === 1,
         screens,
         cpu_cores: live?.sysinfo?.cpu_cores || 0,
@@ -181,6 +183,8 @@ devicesRouter.get('/by-slug/:slug', requireAuth, async (c) => {
       ip_local: live?.sysinfo?.ip_local || row.ip_local,
       ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
       has_display: live?.sysinfo?.has_display !== undefined ? live.sysinfo.has_display : row.has_display === 1,
+      has_vnc: live?.sysinfo?.has_vnc !== undefined ? live.sysinfo.has_vnc : row.has_vnc === 1,
+      has_rdp: live?.sysinfo?.has_rdp !== undefined ? live.sysinfo.has_rdp : row.has_rdp === 1,
       online: Boolean(live),
       via_edge_do: Boolean(live?.via_edge_do),
     },
@@ -328,7 +332,7 @@ devicesRouter.post('/agent-ticket', async (c) => {
   if (sysinfo) {
     await c.env.DB.prepare(
       `UPDATE devices
-       SET os = ?, arch = ?, hostname = ?, ip_local = ?, public_ip = ?, lan_ips_json = ?, lan_port = ?, ssh_port = ?, has_display = ?, has_ffmpeg = ?, screens_json = ?, agent_version = ?, last_seen_at = ?, updated_at = ?
+       SET os = ?, arch = ?, hostname = ?, ip_local = ?, public_ip = ?, lan_ips_json = ?, lan_port = ?, ssh_port = ?, has_display = ?, has_vnc = ?, has_rdp = ?, has_ffmpeg = ?, screens_json = ?, agent_version = ?, last_seen_at = ?, updated_at = ?
        WHERE id = ?`
     )
       .bind(
@@ -341,6 +345,8 @@ devicesRouter.post('/agent-ticket', async (c) => {
         sysinfo.lan_port || row.lan_port || 0,
         sysinfo.ssh_port || row.ssh_port || 22,
         sysinfo.has_display === false ? 0 : 1,
+        sysinfo.has_vnc ? 1 : 0,
+        sysinfo.has_rdp ? 1 : 0,
         sysinfo.has_ffmpeg ? 1 : 0,
         JSON.stringify(sysinfo.screens || []),
         sysinfo.agent_version || row.agent_version,

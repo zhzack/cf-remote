@@ -4,19 +4,86 @@ package main
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
-func resolveMacPoint(displayIdx int, nx, ny float64) (int, int) {
-	screens := ListDisplays()
-	w, h := 1920, 1080
-	if len(screens) > 0 {
-		if displayIdx < 0 || displayIdx >= len(screens) {
-			displayIdx = 0
+var (
+	macLogicalMu   sync.Mutex
+	macLogicalW    int
+	macLogicalH    int
+	macLogicalAt   time.Time
+	macCliclickBin string
+	macCliclickSet bool
+)
+
+func findCliclick() string {
+	macLogicalMu.Lock()
+	defer macLogicalMu.Unlock()
+	if macCliclickSet {
+		return macCliclickBin
+	}
+	macCliclickSet = true
+	if p, err := exec.LookPath("cliclick"); err == nil {
+		macCliclickBin = p
+		return p
+	}
+	for _, cand := range []string{"/opt/homebrew/bin/cliclick", "/usr/local/bin/cliclick"} {
+		if _, err := os.Stat(cand); err == nil {
+			macCliclickBin = cand
+			return cand
 		}
-		w = screens[displayIdx].Width
-		h = screens[displayIdx].Height
+	}
+	return ""
+}
+
+func getMacLogicalBounds() (int, int) {
+	macLogicalMu.Lock()
+	if macLogicalW > 0 && macLogicalH > 0 && time.Since(macLogicalAt) < 30*time.Second {
+		w, h := macLogicalW, macLogicalH
+		macLogicalMu.Unlock()
+		return w, h
+	}
+	macLogicalMu.Unlock()
+
+	// Finder desktop bounds return logical points (matching cliclick coordinates even on Retina 2x displays)
+	out, err := exec.Command("/usr/bin/osascript", "-e", `tell application "Finder" to get bounds of window of desktop`).Output()
+	if err == nil {
+		parts := strings.Split(strings.TrimSpace(string(out)), ",")
+		if len(parts) == 4 {
+			x0, _ := strconv.Atoi(strings.TrimSpace(parts[0]))
+			y0, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
+			x1, _ := strconv.Atoi(strings.TrimSpace(parts[2]))
+			y1, _ := strconv.Atoi(strings.TrimSpace(parts[3]))
+			if x1-x0 > 0 && y1-y0 > 0 {
+				macLogicalMu.Lock()
+				macLogicalW = x1 - x0
+				macLogicalH = y1 - y0
+				macLogicalAt = time.Now()
+				macLogicalMu.Unlock()
+				return x1 - x0, y1 - y0
+			}
+		}
+	}
+	return 0, 0
+}
+
+func resolveMacPoint(displayIdx int, nx, ny float64) (int, int) {
+	w, h := getMacLogicalBounds()
+	if w <= 0 || h <= 0 {
+		screens := ListDisplays()
+		w, h = 1920, 1080
+		if len(screens) > 0 {
+			if displayIdx < 0 || displayIdx >= len(screens) {
+				displayIdx = 0
+			}
+			w = screens[displayIdx].Width
+			h = screens[displayIdx].Height
+		}
 	}
 	x := int(nx * float64(w))
 	y := int(ny * float64(h))
@@ -24,25 +91,25 @@ func resolveMacPoint(displayIdx int, nx, ny float64) (int, int) {
 }
 
 func InjectMouseMove(displayIdx int, nx, ny float64) {
-	if _, err := exec.LookPath("cliclick"); err == nil {
+	if bin := findCliclick(); bin != "" {
 		x, y := resolveMacPoint(displayIdx, nx, ny)
-		_ = exec.Command("cliclick", fmt.Sprintf("m:%d,%d", x, y)).Run()
+		_ = exec.Command(bin, fmt.Sprintf("m:%d,%d", x, y)).Run()
 	}
 }
 
 func InjectMouseButton(displayIdx int, btn string, down bool, nx, ny float64) {
-	if _, err := exec.LookPath("cliclick"); err == nil {
+	if bin := findCliclick(); bin != "" {
 		x, y := resolveMacPoint(displayIdx, nx, ny)
 		switch btn {
 		case "right":
 			if down {
-				_ = exec.Command("cliclick", fmt.Sprintf("rc:%d,%d", x, y)).Run()
+				_ = exec.Command(bin, fmt.Sprintf("rc:%d,%d", x, y)).Run()
 			}
 		default:
 			if down {
-				_ = exec.Command("cliclick", fmt.Sprintf("dd:%d,%d", x, y)).Run()
+				_ = exec.Command(bin, fmt.Sprintf("dd:%d,%d", x, y)).Run()
 			} else {
-				_ = exec.Command("cliclick", fmt.Sprintf("du:%d,%d", x, y)).Run()
+				_ = exec.Command(bin, fmt.Sprintf("du:%d,%d", x, y)).Run()
 			}
 		}
 	}

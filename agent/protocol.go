@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 )
 
-const AgentVersion = "0.2.2"
+const AgentVersion = "0.2.3"
 
 type SignalMessage struct {
 	Type      string          `json:"type"`
@@ -44,6 +44,8 @@ type SysInfo struct {
 	LANIPs       []string     `json:"lan_ips"`
 	LANPort      int          `json:"lan_port"`
 	SSHPort      int          `json:"ssh_port"`
+	HasVNC       bool         `json:"has_vnc"`
+	HasRDP       bool         `json:"has_rdp"`
 	HasDisplay   bool         `json:"has_display"`
 	Screens      []ScreenDesc `json:"screens"`
 	HasFFmpeg    bool         `json:"has_ffmpeg"`
