@@ -12,6 +12,12 @@ import {
   Zap,
   Send,
   X,
+  ExternalLink,
+  Unlock,
+  Crosshair,
+  Copy,
+  Check,
+  Laptop,
 } from 'lucide-react';
 import { ConnectTicketResponse, ScreenDesc } from '../types';
 import { ConnectionRoute, RemoteRTCClient, VideoQualityPreset, VideoStats } from '../lib/rtcClient';
@@ -19,10 +25,11 @@ import { RemoteTerminal } from './RemoteTerminal';
 
 interface Props {
   ticket: ConnectTicketResponse;
+  initialDisplay?: number;
   onExit: () => void;
 }
 
-export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
+export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onExit }) => {
   const [route, setRoute] = useState<ConnectionRoute>('connecting');
   const [statusText, setStatusText] = useState('正在初始化连接...');
   const [errorMsg, setErrorMsg] = useState('');
@@ -34,7 +41,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
     rttMs: 0,
     route: 'connecting',
   });
-  const [screens, setScreens] = useState<ScreenDesc[]>([]);
+  const [screens, setScreens] = useState<ScreenDesc[]>(ticket.device.screens || []);
   const [activeView, setActiveView] = useState<'desktop' | 'terminal' | 'split'>(
     ticket.mode === 'terminal' || ticket.mode === 'ssh' ? 'terminal' : 'desktop'
   );
@@ -42,37 +49,104 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
     mode: 'auto',
     fps: 15,
     quality: 60,
-    scale: 0.5,
-    display: 0,
+    scale: 0.65,
+    display: initialDisplay,
     enabled: ticket.mode === 'full',
   });
+  const videoPresetRef = useRef<VideoQualityPreset>(videoPreset);
+  videoPresetRef.current = videoPreset;
+
+  // Input control capture / release state (hotkey: Ctrl + Alt + Q)
+  const [controlCaptured, setControlCaptured] = useState<boolean>(ticket.mode === 'full');
+  const controlCapturedRef = useRef<boolean>(controlCaptured);
+  controlCapturedRef.current = controlCaptured;
+
   const [showSettings, setShowSettings] = useState(false);
   const [showClipboard, setShowClipboard] = useState(false);
   const [showHotkeys, setShowHotkeys] = useState(false);
+  const [showNativeRemote, setShowNativeRemote] = useState(false);
+  const [copiedKey, setCopiedKey] = useState('');
   const [clipText, setClipText] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [usingH264, setUsingH264] = useState(false);
 
   const clientRef = useRef<RemoteRTCClient | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const desktopPaneRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const termWriterRef = useRef<((bytes: Uint8Array) => void) | null>(null);
   const lastMoveSentRef = useRef<number>(0);
+
+  const releaseRemoteModifiers = () => {
+    const c = clientRef.current;
+    if (!c) return;
+    c.sendKey('ControlLeft', 'Control', false);
+    c.sendKey('ControlRight', 'Control', false);
+    c.sendKey('AltLeft', 'Alt', false);
+    c.sendKey('AltRight', 'Alt', false);
+    c.sendKey('ShiftLeft', 'Shift', false);
+    c.sendKey('MetaLeft', 'Meta', false);
+  };
+
+  const toggleCaptureControl = (force?: boolean) => {
+    const next = force !== undefined ? force : !controlCapturedRef.current;
+    setControlCaptured(next);
+    if (!next) {
+      releaseRemoteModifiers();
+      desktopPaneRef.current?.blur();
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+        setIsFullscreen(false);
+      }
+    } else {
+      setTimeout(() => desktopPaneRef.current?.focus(), 20);
+    }
+  };
+
+  // Global capture-phase shortcut: Ctrl + Alt + Q to release/recapture remote control cleanly
+  useEffect(() => {
+    const onGlobalKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey && e.altKey && (e.code === 'KeyQ' || e.key.toLowerCase() === 'q')) {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleCaptureControl();
+      }
+    };
+    window.addEventListener('keydown', onGlobalKeyDown, true);
+    return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
+  }, []);
 
   useEffect(() => {
     const client = new RemoteRTCClient(ticket, {
       onStateChange: (st, detail) => {
         setRoute(st);
         if (detail) setStatusText(detail);
-        // Automatically boost quality when direct LAN connection is confirmed!
-        if (st === 'lan' && ticket.mode === 'full') {
-          const lanBoost: VideoQualityPreset = { mode: 'auto', fps: 28, quality: 82, scale: 0.85, display: 0, enabled: true };
-          setVideoPreset(lanBoost);
-          client.updateVideoConfig(lanBoost);
+
+        if (st === 'lan' || st === 'p2p' || st === 'turn') {
+          const cur = videoPresetRef.current;
+          if (ticket.mode === 'full') {
+            if (st === 'lan' && cur.fps === 15 && cur.quality === 60) {
+              const lanBoost: VideoQualityPreset = {
+                ...cur,
+                fps: 24,
+                quality: 80,
+                scale: 0.85,
+                display: cur.display,
+                enabled: true,
+              };
+              setVideoPreset(lanBoost);
+              client.updateVideoConfig(lanBoost);
+            } else if (cur.display > 0) {
+              // Ensure non-primary monitor requested via ?display=N activates immediately
+              client.updateVideoConfig(cur);
+            }
+          }
         }
       },
-      onPeerSysInfo: (sc) => setScreens(sc || []),
+      onPeerSysInfo: (sc) => {
+        if (sc && sc.length > 0) setScreens(sc);
+      },
       onVideoStream: (stream) => {
         setUsingH264(true);
         if (videoRef.current) {
@@ -112,9 +186,17 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
   }, [ticket]);
 
   const applyVideoPreset = (next: Partial<VideoQualityPreset>) => {
-    const merged = { ...videoPreset, ...next };
+    const merged = { ...videoPresetRef.current, ...next };
     setVideoPreset(merged);
     clientRef.current?.updateVideoConfig(merged);
+  };
+
+  const openDisplayInNewWindow = (displayIdx: number) => {
+    const url = new URL(window.location.origin);
+    url.searchParams.set('auto_connect', ticket.device.id);
+    url.searchParams.set('mode', 'full');
+    url.searchParams.set('display', String(displayIdx));
+    window.open(url.toString(), `_blank`, 'noopener,noreferrer');
   };
 
   const getNormalizedCoords = (clientX: number, clientY: number) => {
@@ -129,6 +211,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
+    if (!controlCapturedRef.current) return;
     const now = performance.now();
     if (now - lastMoveSentRef.current < 16) return;
     lastMoveSentRef.current = now;
@@ -144,18 +227,24 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
 
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
-    (e.currentTarget as HTMLElement).focus();
+    if (!controlCapturedRef.current) {
+      toggleCaptureControl(true);
+      return;
+    }
+    desktopPaneRef.current?.focus();
     const pt = getNormalizedCoords(e.clientX, e.clientY);
     if (pt) clientRef.current?.sendMouseButton(mapButton(e.button), true, pt.x, pt.y);
   };
 
   const handleMouseUp = (e: React.MouseEvent) => {
+    if (!controlCapturedRef.current) return;
     e.preventDefault();
     const pt = getNormalizedCoords(e.clientX, e.clientY);
     if (pt) clientRef.current?.sendMouseButton(mapButton(e.button), false, pt.x, pt.y);
   };
 
   const handleWheel = (e: React.WheelEvent) => {
+    if (!controlCapturedRef.current) return;
     e.preventDefault();
     const dy = e.deltaY > 0 ? -120 : e.deltaY < 0 ? 120 : 0;
     const dx = e.deltaX > 0 ? 120 : e.deltaX < 0 ? -120 : 0;
@@ -163,7 +252,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (e.touches.length !== 1) return;
+    if (!controlCapturedRef.current || e.touches.length !== 1) return;
     const t = e.touches[0];
     const pt = getNormalizedCoords(t.clientX, t.clientY);
     if (pt) {
@@ -173,6 +262,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
+    if (!controlCapturedRef.current) return;
     const t = e.changedTouches[0];
     if (!t) return;
     const pt = getNormalizedCoords(t.clientX, t.clientY);
@@ -180,11 +270,15 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (!controlCapturedRef.current) return;
+    if (e.ctrlKey && e.altKey && e.code === 'KeyQ') return;
     e.preventDefault();
     clientRef.current?.sendKey(e.code, e.key, true);
   };
 
   const handleKeyUp = (e: React.KeyboardEvent) => {
+    if (!controlCapturedRef.current) return;
+    if (e.ctrlKey && e.altKey && e.code === 'KeyQ') return;
     e.preventDefault();
     clientRef.current?.sendKey(e.code, e.key, false);
   };
@@ -197,6 +291,14 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
       await document.exitFullscreen().catch(() => {});
       setIsFullscreen(false);
     }
+  };
+
+  const copyCmd = async (k: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(k);
+      setTimeout(() => setCopiedKey(''), 1800);
+    } catch {}
   };
 
   const routeBadge = () => {
@@ -220,35 +322,72 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
   const badge = routeBadge();
   const BadgeIcon = badge.icon;
   const isConnected = route === 'lan' || route === 'p2p' || route === 'turn' || route === 'wss-fallback';
+  const deviceHost = ticket.device.slug ? `r-${ticket.device.slug}.b1uegrey.xyz` : ticket.device.id;
+
+  const closeAllPopovers = () => {
+    setShowSettings(false);
+    setShowClipboard(false);
+    setShowHotkeys(false);
+    setShowNativeRemote(false);
+  };
 
   return (
-    <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-[#060910] select-none">
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-[#0d1424] text-xs">
-        <div className="flex items-center gap-2.5 min-w-0">
+    <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-[#060910] select-none overflow-hidden">
+      {/* Top Control HUD */}
+      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-[#0d1424] text-xs overflow-x-auto">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={onExit}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
             返回
           </button>
 
-          <div className="min-w-0">
-            <div className="font-semibold text-slate-100 truncate">{ticket.device.name}</div>
-          </div>
+          <div className="font-semibold text-slate-100 max-w-[120px] truncate">{ticket.device.name}</div>
 
-          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border shrink-0 ${badge.cls}`}>
+          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border ${badge.cls}`}>
             <BadgeIcon className="w-3 h-3" />
             {badge.text}
           </span>
 
+          {/* Direct multi-monitor switcher + open monitor in new tab/window */}
+          {activeView !== 'terminal' && screens.length > 1 && (
+            <div className="inline-flex items-center gap-1 rounded-lg bg-slate-900/90 p-0.5 border border-slate-700/80">
+              {screens.map((sc) => (
+                <div key={sc.index} className="inline-flex items-center">
+                  <button
+                    onClick={() => applyVideoPreset({ display: sc.index })}
+                    className={`px-2 py-1 rounded-l-md text-[11px] font-medium transition ${
+                      videoPreset.display === sc.index
+                        ? 'bg-sky-600 text-white'
+                        : 'text-slate-300 hover:bg-slate-800'
+                    }`}
+                    title={`切换到显示器 ${sc.index + 1} (${sc.width}×${sc.height})`}
+                  >
+                    屏{sc.index + 1}
+                  </button>
+                  <button
+                    onClick={() => openDisplayInNewWindow(sc.index)}
+                    className={`px-1 py-1 rounded-r-md transition border-l border-slate-700/60 ${
+                      videoPreset.display === sc.index
+                        ? 'bg-sky-700 hover:bg-sky-500 text-white'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                    }`}
+                    title={`在新窗口中同时打开屏 ${sc.index + 1}（可多屏并行显示）`}
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {isConnected && (
-            <span className="hidden sm:inline-flex items-center gap-2 text-slate-400 font-mono shrink-0">
+            <span className="hidden lg:inline-flex items-center gap-1.5 text-slate-400 font-mono">
               <span>{stats.rttMs ? `${stats.rttMs}ms` : '--'}</span>
               {activeView !== 'terminal' && stats.engine !== 'none' && (
                 <>
-                  <span>·</span>
-                  <span>{stats.engine.toUpperCase()}</span>
                   <span>·</span>
                   <span>{stats.fps} FPS</span>
                 </>
@@ -257,7 +396,53 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
           )}
         </div>
 
+        {/* Right tools */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Capture / Release Control button (Ctrl+Alt+Q) */}
+          {activeView !== 'terminal' && (
+            <button
+              onClick={() => toggleCaptureControl()}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+                controlCaptured
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'border-amber-500/40 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25'
+              }`}
+              title="快捷键 Ctrl + Alt + Q 随时脱离或重新接管远端键鼠控制"
+            >
+              {controlCaptured ? (
+                <>
+                  <Crosshair className="w-3.5 h-3.5" />
+                  <span className="hidden xl:inline">控制中 (Ctrl+Alt+Q 脱离)</span>
+                  <span className="xl:hidden">控制中</span>
+                </>
+              ) : (
+                <>
+                  <Unlock className="w-3.5 h-3.5" />
+                  <span>已脱离</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {/* Direct Quality / FPS pill */}
+          {activeView !== 'terminal' && (
+            <button
+              onClick={() => {
+                const next = !showSettings;
+                closeAllPopovers();
+                setShowSettings(next);
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition"
+              title="调节帧率、画质与缩放比例"
+            >
+              <Sliders className="w-3.5 h-3.5 text-sky-400" />
+              <span className="font-mono text-[11px]">
+                {videoPreset.fps}fps · {videoPreset.quality}%
+              </span>
+            </button>
+          )}
+
+          {/* View mode switcher */}
           {ticket.device.has_display && (
             <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800">
               <button
@@ -295,40 +480,43 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
             </div>
           )}
 
+          {/* Native OS Remote (RDP / VNC) button */}
+          <button
+            onClick={() => {
+              const next = !showNativeRemote;
+              closeAllPopovers();
+              setShowNativeRemote(next);
+            }}
+            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+            title="使用系统自带远程桌面（Windows RDP 3389 / macOS 屏幕共享 VNC 5900）"
+          >
+            <Laptop className="w-3.5 h-3.5 text-violet-400" />
+            <span className="hidden md:inline text-[11px]">系统原生远程</span>
+          </button>
+
           {activeView !== 'terminal' && (
             <>
               <button
                 onClick={() => {
-                  setShowHotkeys(!showHotkeys);
-                  setShowClipboard(false);
-                  setShowSettings(false);
+                  const next = !showHotkeys;
+                  closeAllPopovers();
+                  setShowHotkeys(next);
                 }}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
-                title="组合键"
+                title="发送组合键"
               >
                 <Keyboard className="w-4 h-4" />
               </button>
               <button
                 onClick={() => {
-                  setShowClipboard(!showClipboard);
-                  setShowHotkeys(false);
-                  setShowSettings(false);
+                  const next = !showClipboard;
+                  closeAllPopovers();
+                  setShowClipboard(next);
                 }}
                 className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
                 title="发送剪贴板文本"
               >
                 <Clipboard className="w-4 h-4" />
-              </button>
-              <button
-                onClick={() => {
-                  setShowSettings(!showSettings);
-                  setShowHotkeys(false);
-                  setShowClipboard(false);
-                }}
-                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
-                title="画质与屏幕设置"
-              >
-                <Sliders className="w-4 h-4" />
               </button>
             </>
           )}
@@ -343,6 +531,62 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
         </div>
       </div>
 
+      {/* Popover: Native OS Remote (RDP 3389 / VNC 5900) */}
+      {showNativeRemote && (
+        <div className="absolute right-3 top-12 z-50 w-96 max-w-[94vw] rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3 text-xs">
+          <div className="flex items-center justify-between font-medium text-white">
+            <span>系统自带原生远程（RDP / VNC 隧道）</span>
+            <button onClick={() => setShowNativeRemote(false)}>
+              <X className="w-4 h-4 text-slate-400" />
+            </button>
+          </div>
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            无需录屏，直接透传系统原生协议（同局域网自动千兆 TCP 直连，异地自动走 WSS 加密隧道）：
+          </p>
+
+          <div className="space-y-2">
+            <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-sky-300 font-medium">
+                <span>Windows / Ubuntu 原生远程桌面 (RDP 3389)</span>
+                <button
+                  onClick={() => copyCmd('rdp', `remote-agent tcp-proxy ${deviceHost} 3389 -L 13389`)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                >
+                  {copiedKey === 'rdp' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  复制
+                </button>
+              </div>
+              <div className="font-mono text-[11px] text-emerald-300 break-all">
+                remote-agent tcp-proxy {deviceHost} 3389 -L 13389
+              </div>
+              <div className="text-[10px] text-slate-500">
+                启动后用 Windows 自带 mstsc 或 Microsoft Remote Desktop 连接 <code className="text-slate-300">127.0.0.1:13389</code>
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-violet-300 font-medium">
+                <span>macOS 屏幕共享 / Linux VNC (5900)</span>
+                <button
+                  onClick={() => copyCmd('vnc', `remote-agent tcp-proxy ${deviceHost} 5900 -L 15900`)}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200"
+                >
+                  {copiedKey === 'vnc' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  复制
+                </button>
+              </div>
+              <div className="font-mono text-[11px] text-emerald-300 break-all">
+                remote-agent tcp-proxy {deviceHost} 5900 -L 15900
+              </div>
+              <div className="text-[10px] text-slate-500">
+                启动后用 macOS 屏幕共享 / RealVNC 连接 <code className="text-slate-300">vnc://127.0.0.1:15900</code>（支持无头/锁屏）
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Popover: Hotkeys */}
       {showHotkeys && (
         <div className="absolute right-3 top-12 z-50 w-60 rounded-xl border border-slate-700 bg-[#111929] p-3 shadow-2xl space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-slate-300">
@@ -377,6 +621,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
         </div>
       )}
 
+      {/* Popover: Clipboard */}
       {showClipboard && (
         <div className="absolute right-3 top-12 z-50 w-72 rounded-xl border border-slate-700 bg-[#111929] p-3 shadow-2xl space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-slate-300">
@@ -407,55 +652,123 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
         </div>
       )}
 
+      {/* Popover: Fine-grained Quality, FPS, Scale & Multi-Monitor */}
       {showSettings && (
-        <div className="absolute right-3 top-12 z-50 w-76 rounded-xl border border-slate-700 bg-[#111929] p-3.5 shadow-2xl space-y-3 text-xs">
-          <div className="flex items-center justify-between font-medium text-slate-200">
-            <span>画面与显示器设置</span>
+        <div className="absolute right-3 top-12 z-50 w-80 max-w-[94vw] rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3.5 text-xs">
+          <div className="flex items-center justify-between font-medium text-slate-100">
+            <span>画质、帧率与多屏控制</span>
             <button onClick={() => setShowSettings(false)}>
               <X className="w-3.5 h-3.5 text-slate-400" />
             </button>
           </div>
 
-          {screens.length > 1 && (
+          {screens.length > 0 && (
             <div>
-              <label className="block text-slate-400 mb-1">切换显示器</label>
-              <div className="flex flex-wrap gap-1.5">
+              <label className="block text-slate-400 mb-1.5">显示器（支持新窗口并行打开多屏）</label>
+              <div className="space-y-1.5">
                 {screens.map((sc) => (
-                  <button
-                    key={sc.index}
-                    onClick={() => applyVideoPreset({ display: sc.index })}
-                    className={`px-2.5 py-1 rounded-lg border ${
-                      videoPreset.display === sc.index
-                        ? 'bg-sky-600 border-sky-500 text-white'
-                        : 'bg-slate-800 border-slate-700 text-slate-300'
-                    }`}
-                  >
-                    屏 {sc.index + 1} ({sc.width}×{sc.height})
-                  </button>
+                  <div key={sc.index} className="flex items-center gap-1.5">
+                    <button
+                      onClick={() => applyVideoPreset({ display: sc.index })}
+                      className={`flex-1 text-left px-2.5 py-1.5 rounded-lg border transition ${
+                        videoPreset.display === sc.index
+                          ? 'bg-sky-600 border-sky-500 text-white'
+                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      屏 {sc.index + 1} · {sc.width}×{sc.height}
+                    </button>
+                    <button
+                      onClick={() => openDisplayInNewWindow(sc.index)}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-sky-300"
+                      title="在独立新窗口中打开此屏幕"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      新窗
+                    </button>
+                  </div>
                 ))}
               </div>
             </div>
           )}
 
           <div>
-            <label className="block text-slate-400 mb-1">清晰度档位</label>
-            <div className="grid grid-cols-2 gap-1.5">
+            <label className="block text-slate-400 mb-1.5">一键网络档位</label>
+            <div className="grid grid-cols-3 gap-1.5">
               {[
-                { label: '省流 (10fps)', fps: 10, quality: 45, scale: 0.45 },
-                { label: '均衡 (15fps)', fps: 15, quality: 60, scale: 0.65 },
-                { label: '高清 (24fps)', fps: 24, quality: 78, scale: 0.85 },
-                { label: '⚡ 内网极速 (30fps)', fps: 30, quality: 88, scale: 1.0 },
+                { label: '极低带宽', fps: 5, quality: 35, scale: 0.35 },
+                { label: '弱网省流', fps: 10, quality: 45, scale: 0.5 },
+                { label: '标准均衡', fps: 15, quality: 60, scale: 0.65 },
+                { label: '流畅高清', fps: 24, quality: 78, scale: 0.85 },
+                { label: '⚡内网极速', fps: 30, quality: 90, scale: 1.0 },
               ].map((p) => (
                 <button
                   key={p.label}
                   onClick={() => applyVideoPreset({ fps: p.fps, quality: p.quality, scale: p.scale })}
-                  className={`py-1.5 px-2 rounded-lg border ${
-                    videoPreset.fps === p.fps
+                  className={`py-1.5 px-1.5 rounded-lg border text-[11px] transition ${
+                    videoPreset.fps === p.fps && videoPreset.quality === p.quality
+                      ? 'bg-sky-600 border-sky-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">帧率上限（当前 {videoPreset.fps} FPS）</label>
+            <div className="grid grid-cols-6 gap-1">
+              {[5, 10, 15, 20, 24, 30].map((fps) => (
+                <button
+                  key={fps}
+                  onClick={() => applyVideoPreset({ fps })}
+                  className={`py-1 rounded border font-mono text-[11px] ${
+                    videoPreset.fps === fps
                       ? 'bg-sky-600 border-sky-500 text-white'
                       : 'bg-slate-800 border-slate-700 text-slate-300'
                   }`}
                 >
-                  {p.label}
+                  {fps}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">压缩画质（当前 {videoPreset.quality}%）</label>
+            <div className="grid grid-cols-5 gap-1">
+              {[30, 45, 60, 75, 90].map((q) => (
+                <button
+                  key={q}
+                  onClick={() => applyVideoPreset({ quality: q })}
+                  className={`py-1 rounded border font-mono text-[11px] ${
+                    videoPreset.quality === q
+                      ? 'bg-sky-600 border-sky-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {q}%
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">分辨率缩放（当前 {Math.round(videoPreset.scale * 100)}%）</label>
+            <div className="grid grid-cols-5 gap-1">
+              {[0.35, 0.5, 0.65, 0.85, 1.0].map((sc) => (
+                <button
+                  key={sc}
+                  onClick={() => applyVideoPreset({ scale: sc })}
+                  className={`py-1 rounded border font-mono text-[11px] ${
+                    Math.abs(videoPreset.scale - sc) < 0.02
+                      ? 'bg-sky-600 border-sky-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {Math.round(sc * 100)}%
                 </button>
               ))}
             </div>
@@ -482,15 +795,28 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
         </div>
       )}
 
-      <div className="flex-1 min-h-0 flex flex-col md:flex-row relative">
+      {/* Main workspace */}
+      <div className="flex-1 min-h-0 min-w-0 flex flex-col md:flex-row relative overflow-hidden">
         {errorMsg && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-xl border border-rose-500/50 bg-rose-950/90 px-4 py-2 text-xs text-rose-200 shadow-lg">
             {errorMsg}
           </div>
         )}
 
+        {/* Released control floating banner */}
+        {activeView !== 'terminal' && isConnected && !controlCaptured && (
+          <div
+            onClick={() => toggleCaptureControl(true)}
+            className="absolute top-3 left-1/2 -translate-x-1/2 z-30 cursor-pointer inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-amber-950/90 px-4 py-1.5 text-xs text-amber-200 shadow-xl backdrop-blur hover:bg-amber-900/90 transition"
+          >
+            <Unlock className="w-3.5 h-3.5" />
+            <span>已脱离键鼠控制（仅观看模式）— 点击画面或按 Ctrl+Alt+Q 恢复控制</span>
+          </div>
+        )}
+
         {activeView !== 'terminal' && (
           <div
+            ref={desktopPaneRef}
             tabIndex={0}
             onMouseMove={handleMouseMove}
             onMouseDown={handleMouseDown}
@@ -502,8 +828,12 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, onExit }) => {
             onTouchStart={handleTouchStart}
             onTouchEnd={handleTouchEnd}
             className={`${
-              activeView === 'split' ? 'flex-1 md:w-3/5 border-b md:border-b-0 md:border-r border-slate-800' : 'flex-1'
-            } relative flex items-center justify-center bg-black overflow-hidden outline-none cursor-crosshair`}
+              activeView === 'split'
+                ? 'flex-1 md:w-3/5 min-w-0 border-b md:border-b-0 md:border-r border-slate-800'
+                : 'flex-1 min-w-0'
+            } relative flex items-center justify-center bg-black overflow-hidden outline-none ${
+              controlCaptured ? 'cursor-crosshair' : 'cursor-default'
+            }`}
           >
             {!isConnected && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 z-20 gap-3">

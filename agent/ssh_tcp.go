@@ -242,6 +242,162 @@ func RunSSHProxy(controlURL, host string, port int, ssoToken, configPath string)
 	return nil
 }
 
+// RunTCPProxy implements `remote-agent tcp-proxy <host> <remote_port> [-L local_port]`
+// allowing native OS remote tools (Windows RDP mstsc 3389, macOS Screen Sharing VNC 5900, Linux RDP/VNC)
+// to connect over verified LAN direct (gigabit!) or Cloud WSS tunnel seamlessly.
+func RunTCPProxy(controlURL, host string, remotePort, localPort int, ssoToken, configPath string) error {
+	if remotePort <= 0 || remotePort > 65535 {
+		return fmt.Errorf("invalid remote port: %d", remotePort)
+	}
+	if localPort <= 0 || localPort > 65535 {
+		localPort = remotePort
+		if localPort == 3389 {
+			localPort = 13389
+		} else if localPort == 5900 {
+			localPort = 15900
+		}
+	}
+
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", localPort))
+	if err != nil {
+		return fmt.Errorf("listen 127.0.0.1:%d failed: %w", localPort, err)
+	}
+	defer ln.Close()
+	fmt.Printf("[cf-remote tcp-proxy] Listening on 127.0.0.1:%d -> %s:%d (LAN-direct preferred, cloud WSS fallback)\n",
+		localPort, host, remotePort)
+
+	for {
+		clientConn, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go func(c net.Conn) {
+			defer c.Close()
+			if err := bridgeSingleTCPConn(c, controlURL, host, remotePort, ssoToken, configPath); err != nil {
+				log.Printf("[tcp-proxy] bridge error: %v", err)
+			}
+		}(clientConn)
+	}
+}
+
+func bridgeSingleTCPConn(clientConn net.Conn, controlURL, host string, remotePort int, ssoToken, configPath string) error {
+	if controlURL == "" {
+		if cfg, err := loadConfig(configPath); err == nil && cfg.ControlURL != "" {
+			controlURL = cfg.ControlURL
+		} else {
+			controlURL = "https://remote.b1uegrey.xyz"
+		}
+	}
+	controlURL = strings.TrimRight(controlURL, "/")
+
+	u := fmt.Sprintf("%s/api/devices/resolve-ssh?host=%s&port=%d", controlURL, url.QueryEscape(host), remotePort)
+	req, err := http.NewRequest("GET", u, nil)
+	if err != nil {
+		return err
+	}
+	if ssoToken == "" {
+		ssoToken = os.Getenv("CF_REMOTE_TOKEN")
+	}
+	if ssoToken != "" {
+		req.Header.Set("Authorization", "Bearer "+ssoToken)
+	} else if cfg, err := loadConfig(configPath); err == nil && cfg.DeviceID != "" {
+		req.Header.Set("X-Device-Id", cfg.DeviceID)
+		req.Header.Set("X-Device-Secret", cfg.DeviceSecret)
+	}
+
+	httpClient := &http.Client{Timeout: 10 * time.Second}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 {
+		return fmt.Errorf("resolve failed (%d): %s", resp.StatusCode, string(body))
+	}
+
+	var resolved struct {
+		DeviceID string   `json:"device_id"`
+		LANIPs   []string `json:"lan_ips"`
+		LANPort  int      `json:"lan_port"`
+		WSURL    string   `json:"ws_url"`
+		Token    string   `json:"token"`
+	}
+	if err := json.Unmarshal(body, &resolved); err != nil {
+		return err
+	}
+
+	// 1. Try 200ms verified LAN direct TCP first
+	if lanIP := probeVerifiedLAN(resolved.DeviceID, resolved.LANIPs, resolved.LANPort); lanIP != "" {
+		addr := net.JoinHostPort(lanIP, fmt.Sprintf("%d", remotePort))
+		if tcpConn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond); err == nil {
+			log.Printf("[tcp-proxy] LAN direct -> %s", addr)
+			defer tcpConn.Close()
+			done := make(chan struct{}, 2)
+			go func() {
+				_, _ = io.Copy(tcpConn, clientConn)
+				done <- struct{}{}
+			}()
+			go func() {
+				_, _ = io.Copy(clientConn, tcpConn)
+				done <- struct{}{}
+			}()
+			<-done
+			return nil
+		}
+	}
+
+	// 2. Cloud WSS fallback
+	wsEndpoint, err := url.Parse(resolved.WSURL)
+	if err != nil {
+		return err
+	}
+	q := wsEndpoint.Query()
+	q.Set("token", resolved.Token)
+	q.Set("port", fmt.Sprintf("%d", remotePort))
+	wsEndpoint.RawQuery = q.Encode()
+
+	log.Printf("[tcp-proxy] Cloud WSS -> %s:%d", host, remotePort)
+	wsConn, _, err := websocket.DefaultDialer.Dial(wsEndpoint.String(), nil)
+	if err != nil {
+		return err
+	}
+	defer wsConn.Close()
+
+	done := make(chan struct{}, 2)
+	go func() {
+		buf := make([]byte, 32768)
+		for {
+			n, err := clientConn.Read(buf)
+			if n > 0 {
+				if wErr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n]); wErr != nil {
+					break
+				}
+			}
+			if err != nil {
+				break
+			}
+		}
+		done <- struct{}{}
+	}()
+	go func() {
+		for {
+			mt, data, err := wsConn.ReadMessage()
+			if err != nil {
+				break
+			}
+			if mt == websocket.BinaryMessage || mt == websocket.TextMessage {
+				if _, wErr := clientConn.Write(data); wErr != nil {
+					break
+				}
+			}
+		}
+		done <- struct{}{}
+	}()
+	<-done
+	return nil
+}
+
 func probeVerifiedLAN(expectedDeviceID string, ips []string, lanPort int) string {
 	if expectedDeviceID == "" || len(ips) == 0 || lanPort <= 0 {
 		return ""

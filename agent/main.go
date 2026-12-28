@@ -371,6 +371,28 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "tcp-proxy":
+			fs := flag.NewFlagSet("tcp-proxy", flag.ExitOnError)
+			ctrl := fs.String("control", "", "Control server URL")
+			tok := fs.String("token", "", "SSO Bearer token (or CF_REMOTE_TOKEN env)")
+			localPort := fs.Int("L", 0, "Local listening port (defaults to 13389 for RDP / 15900 for VNC)")
+			cfgPath := fs.String("config", defaultConfigPath(), "Agent config path")
+			_ = fs.Parse(os.Args[2:])
+			rest := fs.Args()
+			if len(rest) < 2 {
+				fmt.Fprintln(os.Stderr, "Usage: remote-agent tcp-proxy [-L local_port] <r-slug.b1uegrey.xyz> <remote_port>")
+				os.Exit(1)
+			}
+			rPort, err := strconv.Atoi(rest[1])
+			if err != nil || rPort <= 0 || rPort > 65535 {
+				fmt.Fprintf(os.Stderr, "Invalid remote port: %s\n", rest[1])
+				os.Exit(1)
+			}
+			if err := RunTCPProxy(*ctrl, rest[0], rPort, *localPort, *tok, *cfgPath); err != nil {
+				fmt.Fprintf(os.Stderr, "[cf-remote tcp-proxy] %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "version", "-v", "--version":
 			fmt.Println(AgentVersion)
 			return

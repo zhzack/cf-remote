@@ -686,6 +686,14 @@ devicesRouter.post('/:id/connect', requireAuth, async (c) => {
   const useEdgeDo = Boolean(live?.via_edge_do) || active.isFallbackDO;
   const relayWsUrl = useEdgeDo ? getEmergencyDOClientWsUrl(origin) : active.wsUrl;
 
+  let screens = [];
+  try {
+    screens = JSON.parse(row.screens_json || '[]');
+  } catch {}
+  if (live?.sysinfo?.screens?.length) {
+    screens = live.sysinfo.screens;
+  }
+
   return c.json({
     session_id: sessionId,
     relay_ws_url: relayWsUrl,
@@ -702,6 +710,7 @@ devicesRouter.post('/:id/connect', requireAuth, async (c) => {
       hostname: row.hostname,
       ssh_port: row.ssh_port || 22,
       has_display: row.has_display === 1,
+      screens,
     },
   });
 });

@@ -47,6 +47,7 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [pairOpen, setPairOpen] = useState(false);
   const [activeTicket, setActiveTicket] = useState<ConnectTicketResponse | null>(null);
+  const [initialDisplay, setInitialDisplay] = useState<number>(0);
   const [toast, setToast] = useState('');
 
   // Dedicated r-<slug>.b1uegrey.xyz portal state
@@ -153,8 +154,30 @@ export default function App() {
     setUser(null);
   };
 
-  const handleConnect = async (device: { id: string }, mode: 'full' | 'terminal' | 'ssh') => {
+  // Auto-connect when opened via "Open Monitor N in New Window" (?auto_connect=<id>&mode=full&display=1)
+  useEffect(() => {
+    if (!user || activeTicket) return;
+    const params = new URLSearchParams(window.location.search);
+    const autoId = params.get('auto_connect');
+    if (autoId) {
+      const modeParam = params.get('mode');
+      const dispParam = parseInt(params.get('display') || '0', 10) || 0;
+      const mode: 'full' | 'terminal' | 'ssh' =
+        modeParam === 'terminal' ? 'terminal' : modeParam === 'ssh' ? 'ssh' : 'full';
+      setInitialDisplay(dispParam);
+      handleConnect({ id: autoId }, mode);
+      params.delete('auto_connect');
+      params.delete('mode');
+      params.delete('display');
+      const nextUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
+      window.history.replaceState({}, '', nextUrl);
+    }
+  }, [user]);
+
+  const handleConnect = async (device: { id: string }, mode: 'full' | 'terminal' | 'ssh', displayIdx?: number) => {
     try {
+      if (displayIdx !== undefined) setInitialDisplay(displayIdx);
+      else if (mode !== 'full') setInitialDisplay(0);
       const ticket = await fetchApi<ConnectTicketResponse>(`/api/devices/${device.id}/connect`, {
         method: 'POST',
         body: JSON.stringify({ mode }),
@@ -454,7 +477,16 @@ export default function App() {
         onDeployed={() => loadDevices()}
       />
 
-      {activeTicket && <RemoteDesktop ticket={activeTicket} onExit={() => setActiveTicket(null)} />}
+      {activeTicket && (
+        <RemoteDesktop
+          ticket={activeTicket}
+          initialDisplay={initialDisplay}
+          onExit={() => {
+            setActiveTicket(null);
+            setInitialDisplay(0);
+          }}
+        />
+      )}
 
       {toast && (
         <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-xs text-slate-100 shadow-2xl">

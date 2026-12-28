@@ -74,6 +74,7 @@ export interface ConnectTicketResponse {
     hostname: string;
     ssh_port?: number;
     has_display: boolean;
+    screens?: ScreenDesc[];
   };
 }
 
