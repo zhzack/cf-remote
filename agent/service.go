@@ -47,6 +47,16 @@ func handleWindowsService(action, exePath string) error {
 		vbs := fmt.Sprintf("CreateObject(\"WScript.Shell\").Run \"\"\"%s\"\" -config \"\"%s\"\"\", 0, False\r\n", exePath, cfgPath)
 		_ = os.WriteFile(vbsPath, []byte(vbs), 0o644)
 
+		// Register cfremote:// URL protocol in HKCU (no Admin required) for 1-click native RDP/VNC launch from browser
+		regPS := fmt.Sprintf(`
+New-Item -Path 'HKCU:\Software\Classes\cfremote' -Force | Out-Null
+Set-ItemProperty -Path 'HKCU:\Software\Classes\cfremote' -Name '(Default)' -Value 'URL:CF-Remote Native Protocol'
+Set-ItemProperty -Path 'HKCU:\Software\Classes\cfremote' -Name 'URL Protocol' -Value ''
+New-Item -Path 'HKCU:\Software\Classes\cfremote\shell\open\command' -Force | Out-Null
+Set-ItemProperty -Path 'HKCU:\Software\Classes\cfremote\shell\open\command' -Name '(Default)' -Value '"%s" open-url "%%1"'
+`, exePath)
+		_ = exec.Command("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", regPS).Run()
+
 		// Register interactive user-logon Scheduled Task (Session 1 so screen capture & SendInput work!)
 		ps := fmt.Sprintf(`
 $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument '"%s"' -WorkingDirectory '%s'

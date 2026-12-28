@@ -870,6 +870,92 @@ devicesRouter.post('/:id/vnc-ticket', requireAuth, async (c) => {
   });
 });
 
+// 10b-2. Create a 1-click Native Windows RDP (mstsc) ticket + cfremote:// URI handler link
+devicesRouter.post('/:id/rdp-ticket', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const port = Math.min(65535, Math.max(1, parseInt(String(body.port || 3389), 10) || 3389));
+
+  const row = await c.env.DB.prepare('SELECT * FROM devices WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first<DeviceRow>();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const origin = new URL(c.req.url).origin;
+  const rootDomain = c.env.ROOT_DOMAIN || 'b1uegrey.xyz';
+  const [active, onlineRes] = await Promise.all([
+    getActiveRelayConfig(c.env, origin),
+    fetchOnlineMap(c.env, user.id, origin),
+  ]);
+  const live = onlineRes.map.get(row.id);
+
+  // 30-minute ticket so mstsc reconnects smoothly
+  const exp = Math.floor(Date.now() / 1000) + 1800;
+  const token = await signRelayTicket(
+    {
+      kind: 'ssh_tcp',
+      device_id: row.id,
+      user_id: user.id,
+      exp,
+    },
+    active.relaySecret
+  );
+
+  const useEdgeDo = Boolean(live?.via_edge_do) || active.isFallbackDO;
+  const wsBase = useEdgeDo
+    ? `${origin.replace(/^http/, 'ws')}/api/edge-ws/ssh-tcp`
+    : `${active.wsUrl}/ws/ssh-tcp`;
+  const wsUrl = `${wsBase}?token=${encodeURIComponent(token)}&port=${port}`;
+
+  let lanIps: string[] = [];
+  try {
+    lanIps = JSON.parse(row.lan_ips_json || '[]');
+  } catch {}
+  if (live?.sysinfo?.lan_ips?.length) lanIps = live.sysinfo.lan_ips;
+  const ipLocal = live?.sysinfo?.ip_local || row.ip_local || '';
+  if (ipLocal && !lanIps.includes(ipLocal)) lanIps.unshift(ipLocal);
+  const lanPort = live?.sysinfo?.lan_port || row.lan_port || 18799;
+
+  const qs = new URLSearchParams({
+    ws: wsUrl,
+    device_id: row.id,
+    lan_ips: lanIps.join(','),
+    lan_port: String(lanPort),
+    port: String(port),
+  });
+  const cfremoteUri = `cfremote://rdp?${qs.toString()}`;
+  const domain = row.slug ? `r-${row.slug}.${rootDomain}` : row.id;
+
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '';
+  try {
+    await c.env.DB.prepare(
+      'INSERT INTO audit_logs (id, user_id, device_id, action, mode, client_ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind('aud_' + randomHex(6), user.id, row.id, 'connect', 'rdp', ip, Date.now())
+      .run();
+  } catch {}
+
+  return c.json({
+    ws_url: wsUrl,
+    cfremote_uri: cfremoteUri,
+    port,
+    lan_ip: ipLocal,
+    lan_ips: lanIps,
+    domain,
+    tcp_proxy_cmd: `remote-agent tcp-proxy ${domain} ${port} -L 13389`,
+    via_edge_do: useEdgeDo,
+    device: {
+      id: row.id,
+      name: row.name,
+      slug: row.slug || '',
+      os: row.os,
+      arch: row.arch,
+      hostname: row.hostname,
+    },
+  });
+});
+
 // 10c. Encrypted per-device VNC & SSH credentials stored in user's Cloudflare D1 database (AES-256-GCM)
 devicesRouter.get('/:id/credentials', requireAuth, async (c) => {
   const user = c.get('user');

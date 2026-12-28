@@ -206,6 +206,14 @@ if (-not ($UserPath -split ';' | Where-Object { $_ -ieq $InstallDir })) {
   Write-Host "[cf-remote] Added $InstallDir to User PATH" -ForegroundColor Green
 }
 
+# Register cfremote:// URI handler in HKCU so clicking '原生RDP' in Web console opens native mstsc.exe directly
+New-Item -Path "HKCU:\Software\Classes\cfremote" -Force | Out-Null
+Set-ItemProperty -Path "HKCU:\Software\Classes\cfremote" -Name "(Default)" -Value "URL:CF-Remote Native Protocol"
+Set-ItemProperty -Path "HKCU:\Software\Classes\cfremote" -Name "URL Protocol" -Value ""
+New-Item -Path "HKCU:\Software\Classes\cfremote\shell\open\command" -Force | Out-Null
+Set-ItemProperty -Path "HKCU:\Software\Classes\cfremote\shell\open\command" -Name "(Default)" -Value "\`"$BinPath\`" open-url \`"%1\`""
+Write-Host "[cf-remote] Registered cfremote:// native RDP protocol handler" -ForegroundColor Green
+
 if ($PairCode) {
   Write-Host "[cf-remote] Pairing with code $PairCode ..." -ForegroundColor Cyan
   & $BinPath -control $ControlUrl -pair $PairCode -pair-only ${name ? `-name "${name}"` : ''} ${slug ? `-slug "${slug}"` : ''}

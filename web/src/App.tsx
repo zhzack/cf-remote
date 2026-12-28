@@ -14,11 +14,19 @@ import {
   Check,
 } from 'lucide-react';
 import { fetchApi } from './api';
-import { AuditLogItem, ConnectTicketResponse, DeviceItem, UserSession, VNCTicketResponse } from './types';
+import {
+  AuditLogItem,
+  ConnectTicketResponse,
+  DeviceItem,
+  RDPTicketResponse,
+  UserSession,
+  VNCTicketResponse,
+} from './types';
 import { DeviceList } from './components/DeviceList';
 import { PairDeviceModal } from './components/PairDeviceModal';
 import { RemoteDesktop } from './components/RemoteDesktop';
 import { RemoteVNC } from './components/RemoteVNC';
+import { NativeRDPModal } from './components/NativeRDPModal';
 import { ServicesPanel } from './components/ServicesPanel';
 import { RelayNodesPanel } from './components/RelayNodesPanel';
 
@@ -49,6 +57,7 @@ export default function App() {
   const [pairOpen, setPairOpen] = useState(false);
   const [activeTicket, setActiveTicket] = useState<ConnectTicketResponse | null>(null);
   const [activeVNCTicket, setActiveVNCTicket] = useState<VNCTicketResponse | null>(null);
+  const [activeRDPTicket, setActiveRDPTicket] = useState<RDPTicketResponse | null>(null);
   const [initialDisplay, setInitialDisplay] = useState<number>(0);
   const [toast, setToast] = useState('');
 
@@ -244,6 +253,22 @@ export default function App() {
       setActiveVNCTicket(ticket);
     } catch (e: any) {
       showToast(e.message || '建立原生 VNC 通道失败');
+    }
+  };
+
+  const handleConnectRDP = async (device: { id: string }, port = 3389) => {
+    try {
+      const ticket = await fetchApi<RDPTicketResponse>(`/api/devices/${device.id}/rdp-ticket`, {
+        method: 'POST',
+        body: JSON.stringify({ port }),
+      });
+      setActiveRDPTicket(ticket);
+      // Automatically trigger cfremote://rdp?... to launch native mstsc.exe on Windows in 1 click
+      if (ticket.cfremote_uri) {
+        window.location.href = ticket.cfremote_uri;
+      }
+    } catch (e: any) {
+      showToast(e.message || '建立原生 RDP 隧道失败');
     }
   };
 
@@ -477,6 +502,7 @@ export default function App() {
             onAddDevice={() => setPairOpen(true)}
             onConnect={(dev, mode) => openSessionInNewTab(dev, mode)}
             onConnectVNC={(dev, port) => openSessionInNewTab(dev, 'vnc', port || 5900)}
+            onConnectRDP={(dev, port) => handleConnectRDP(dev, port || 3389)}
             onOpenServices={(devId) => {
               setSelectedServiceDeviceId(devId);
               setTab('services');
@@ -574,6 +600,10 @@ export default function App() {
             if (openedAsSessionTab) window.close();
           }}
         />
+      )}
+
+      {activeRDPTicket && (
+        <NativeRDPModal ticket={activeRDPTicket} onClose={() => setActiveRDPTicket(null)} />
       )}
 
       {toast && (

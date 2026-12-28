@@ -403,7 +403,10 @@ func probeVerifiedLAN(expectedDeviceID string, ips []string, lanPort int) string
 		return ""
 	}
 	resCh := make(chan string, len(ips))
-	client := &http.Client{Timeout: 200 * time.Millisecond}
+	client := &http.Client{
+		Timeout:   200 * time.Millisecond,
+		Transport: &http.Transport{Proxy: nil}, // Direct LAN only, bypass HTTP_PROXY/Clash
+	}
 	for _, ip := range ips {
 		go func(targetIP string) {
 			u := fmt.Sprintf("http://%s:%d/_rc_lan_ping", targetIP, lanPort)

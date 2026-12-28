@@ -96,6 +96,25 @@ export interface VNCTicketResponse {
   };
 }
 
+export interface RDPTicketResponse {
+  ws_url: string;
+  cfremote_uri: string;
+  port: number;
+  lan_ip: string;
+  lan_ips: string[];
+  domain: string;
+  tcp_proxy_cmd: string;
+  via_edge_do?: boolean;
+  device: {
+    id: string;
+    name: string;
+    slug?: string;
+    os: string;
+    arch: string;
+    hostname: string;
+  };
+}
+
 export interface RelayNodeItem {
   id: string;
   name: string;

@@ -450,6 +450,16 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "open-url":
+			if len(os.Args) < 3 {
+				fmt.Fprintln(os.Stderr, "Usage: remote-agent open-url <cfremote://...>")
+				os.Exit(1)
+			}
+			if err := RunOpenURL(os.Args[2]); err != nil {
+				log.Printf("[open-url] %v", err)
+				os.Exit(1)
+			}
+			return
 		case "version", "-v", "--version":
 			fmt.Println(AgentVersion)
 			return
