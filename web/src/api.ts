@@ -5,7 +5,7 @@ export async function fetchApi<T = any>(url: string, options: RequestInit = {}):
   }
 
   if (typeof window !== 'undefined' && !headers.has('Authorization')) {
-    const ssoToken = sessionStorage.getItem('sso_token');
+    const ssoToken = sessionStorage.getItem('sso_token') || localStorage.getItem('cf_remote_sso_token');
     if (ssoToken) {
       headers.set('Authorization', `Bearer ${ssoToken}`);
     }

@@ -67,6 +67,9 @@ export default function App() {
     const ssoToken = params.get('sso_token');
     if (ssoToken) {
       sessionStorage.setItem('sso_token', ssoToken);
+      try {
+        localStorage.setItem('cf_remote_sso_token', ssoToken);
+      } catch {}
       params.delete('sso_token');
       const nextUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
       window.history.replaceState({}, '', nextUrl);
@@ -153,28 +156,70 @@ export default function App() {
   const handleLogout = async () => {
     await fetchApi('/api/auth/logout', { method: 'POST' }).catch(() => {});
     sessionStorage.removeItem('sso_token');
+    try {
+      localStorage.removeItem('cf_remote_sso_token');
+    } catch {}
     setUser(null);
   };
 
-  // Auto-connect when opened via "Open Monitor N in New Window" (?auto_connect=<id>&mode=full&display=1)
+  // Remember if this tab was directly opened as a dedicated remote-control tab
+  const [openedAsSessionTab, setOpenedAsSessionTab] = useState(false);
+
+  // Auto-connect when opened in a new tab (?auto_connect=<id>&mode=full|vnc|ssh|terminal&display=0&port=5900)
   useEffect(() => {
-    if (!user || activeTicket) return;
+    if (!user || activeTicket || activeVNCTicket) return;
     const params = new URLSearchParams(window.location.search);
     const autoId = params.get('auto_connect');
     if (autoId) {
-      const modeParam = params.get('mode');
+      setOpenedAsSessionTab(true);
+      const modeParam = params.get('mode') || 'full';
       const dispParam = parseInt(params.get('display') || '0', 10) || 0;
-      const mode: 'full' | 'terminal' | 'ssh' =
-        modeParam === 'terminal' ? 'terminal' : modeParam === 'ssh' ? 'ssh' : 'full';
-      setInitialDisplay(dispParam);
-      handleConnect({ id: autoId }, mode);
+      const portParam = parseInt(params.get('port') || '5900', 10) || 5900;
+      if (modeParam === 'vnc') {
+        handleConnectVNC({ id: autoId }, portParam);
+      } else {
+        const mode: 'full' | 'terminal' | 'ssh' =
+          modeParam === 'terminal' ? 'terminal' : modeParam === 'ssh' ? 'ssh' : 'full';
+        setInitialDisplay(dispParam);
+        handleConnect({ id: autoId }, mode, dispParam);
+      }
       params.delete('auto_connect');
       params.delete('mode');
       params.delete('display');
+      params.delete('port');
       const nextUrl = window.location.pathname + (params.toString() ? '?' + params.toString() : '');
       window.history.replaceState({}, '', nextUrl);
     }
   }, [user]);
+
+  // Update browser tab title to active remote device
+  useEffect(() => {
+    if (activeTicket) {
+      const modeLabel =
+        activeTicket.mode === 'ssh' ? 'SSH' : activeTicket.mode === 'terminal' ? '终端' : '桌面';
+      document.title = `${activeTicket.device.name} · ${modeLabel} - cf-remote`;
+    } else if (activeVNCTicket) {
+      document.title = `${activeVNCTicket.device.name} · 原生VNC - cf-remote`;
+    } else {
+      document.title = 'cf-remote · 跨平台远程控制';
+    }
+  }, [activeTicket, activeVNCTicket]);
+
+  // Open remote control session in a new browser tab and immediately switch to it
+  const openSessionInNewTab = (device: { id: string }, mode: 'full' | 'terminal' | 'ssh' | 'vnc', port = 5900) => {
+    const url = new URL(window.location.origin);
+    url.searchParams.set('auto_connect', device.id);
+    url.searchParams.set('mode', mode);
+    if (mode === 'vnc') url.searchParams.set('port', String(port));
+    const win = window.open(url.toString(), '_blank');
+    if (win) {
+      win.focus();
+    } else {
+      // Fallback if popup blocker prevents new tab
+      if (mode === 'vnc') handleConnectVNC(device, port);
+      else handleConnect(device, mode);
+    }
+  };
 
   const handleConnect = async (device: { id: string }, mode: 'full' | 'terminal' | 'ssh', displayIdx?: number) => {
     try {
@@ -430,8 +475,8 @@ export default function App() {
             loading={loadingDevices}
             onRefresh={loadDevices}
             onAddDevice={() => setPairOpen(true)}
-            onConnect={handleConnect}
-            onConnectVNC={handleConnectVNC}
+            onConnect={(dev, mode) => openSessionInNewTab(dev, mode)}
+            onConnectVNC={(dev, port) => openSessionInNewTab(dev, 'vnc', port || 5900)}
             onOpenServices={(devId) => {
               setSelectedServiceDeviceId(devId);
               setTab('services');
@@ -515,6 +560,7 @@ export default function App() {
           onExit={() => {
             setActiveTicket(null);
             setInitialDisplay(0);
+            if (openedAsSessionTab) window.close();
           }}
         />
       )}
@@ -523,7 +569,10 @@ export default function App() {
         <RemoteVNC
           ticket={activeVNCTicket}
           onChangePort={(port) => handleConnectVNC(activeVNCTicket.device, port)}
-          onExit={() => setActiveVNCTicket(null)}
+          onExit={() => {
+            setActiveVNCTicket(null);
+            if (openedAsSessionTab) window.close();
+          }}
         />
       )}
 

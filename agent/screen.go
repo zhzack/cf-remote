@@ -24,7 +24,7 @@ import (
 
 const (
 	videoChunkSize = 14000
-	maxBufferedAmt = 512 * 1024
+	maxBufferedAmt = 2 * 1024 * 1024 // 2 MB buffer for smooth 60 FPS gigabit LAN streaming
 )
 
 type VideoStreamer struct {
@@ -55,8 +55,8 @@ func (vs *VideoStreamer) UpdateConfig(cfg VideoConfig) {
 	if cfg.FPS < 1 {
 		cfg.FPS = 1
 	}
-	if cfg.FPS > 30 {
-		cfg.FPS = 30
+	if cfg.FPS > 120 {
+		cfg.FPS = 120
 	}
 	if cfg.Quality < 20 {
 		cfg.Quality = 20
@@ -151,8 +151,10 @@ func (vs *VideoStreamer) runNativeJPEG(ctx context.Context, sc ScreenDesc, cfg V
 	outW := int(float64(sc.Width) * cfg.Scale)
 	outH := int(float64(sc.Height) * cfg.Scale)
 	maxW := 1600
-	if cfg.Scale >= 0.8 {
-		maxW = 1920
+	if cfg.Scale >= 0.99 {
+		maxW = 3840
+	} else if cfg.Scale >= 0.8 {
+		maxW = 2560
 	}
 	if outW > maxW && sc.Width > 0 {
 		outH = sc.Height * maxW / sc.Width
@@ -331,11 +333,13 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		}
 	}
 
-	bitrate := "1500k"
+	bitrate := "2500k"
 	if cfg.Quality < 45 {
-		bitrate = "600k"
-	} else if cfg.Quality > 75 {
-		bitrate = "3000k"
+		bitrate = "800k"
+	} else if cfg.Quality >= 85 && cfg.FPS >= 45 {
+		bitrate = "10000k"
+	} else if cfg.Quality > 75 || cfg.FPS >= 45 {
+		bitrate = "5500k"
 	}
 
 	args = append(args,

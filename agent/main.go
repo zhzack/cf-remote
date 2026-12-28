@@ -223,13 +223,28 @@ func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
 }
 
 func serveRelayConnection(conn *websocket.Conn, deviceID string, stopCh <-chan struct{}) {
+	// Detect half-open TCP drops (Wi-Fi disconnect / router reboot / sleep-wake) within <= 75s
+	_ = conn.SetReadDeadline(time.Now().Add(75 * time.Second))
+	conn.SetPongHandler(func(string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(75 * time.Second))
+		return nil
+	})
+	conn.SetPingHandler(func(appData string) error {
+		_ = conn.SetReadDeadline(time.Now().Add(75 * time.Second))
+		_ = conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(10*time.Second))
+		return nil
+	})
+
 	var writeMu sync.Mutex
 	sendSig := func(msg SignalMessage) {
 		msg.DeviceID = deviceID
 		writeMu.Lock()
 		_ = conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-		_ = conn.WriteJSON(msg)
+		err := conn.WriteJSON(msg)
 		writeMu.Unlock()
+		if err != nil {
+			_ = conn.Close()
+		}
 	}
 
 	initialInfo := CollectSysInfo()
@@ -261,6 +276,15 @@ func serveRelayConnection(conn *websocket.Conn, deviceID string, stopCh <-chan s
 		for {
 			select {
 			case <-hb.C:
+				writeMu.Lock()
+				_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				pingErr := conn.WriteMessage(websocket.PingMessage, nil)
+				writeMu.Unlock()
+				if pingErr != nil {
+					log.Printf("[Agent] Relay ping failed (%v), reconnecting...", pingErr)
+					_ = conn.Close()
+					return
+				}
 				sendSig(SignalMessage{Type: "heartbeat"})
 				cur := CollectSysInfo()
 				if len(cur.Screens) != lastScreenCount || cur.HasVNC != lastHasVNC {
@@ -286,6 +310,7 @@ func serveRelayConnection(conn *websocket.Conn, deviceID string, stopCh <-chan s
 		if err := conn.ReadJSON(&msg); err != nil {
 			return
 		}
+		_ = conn.SetReadDeadline(time.Now().Add(75 * time.Second))
 		switch msg.Type {
 		case "switch_relay":
 			log.Printf("[Agent] Received switch_relay instruction, reconnecting to newly active relay node...")

@@ -102,6 +102,20 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [usingH264, setUsingH264] = useState(false);
 
+  // Viewport display fit mode: 'fit' (100% complete aspect ratio, no top/bottom clip), 'fill' (stretch fill), 'actual' (1:1 native pixels)
+  const [displayFit, setDisplayFit] = useState<'fit' | 'fill' | 'actual'>('fit');
+  const [frameSize, setFrameSize] = useState<{ w: number; h: number }>(() => {
+    const sc = ticket.device.screens?.[initialDisplay] || ticket.device.screens?.[0];
+    return { w: sc?.width || 1920, h: sc?.height || 1080 };
+  });
+  const [paneSize, setPaneSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  // Auto-hide top HUD in desktop mode (default hidden; reveal via Ctrl+Alt+H or top pill)
+  const [hudVisible, setHudVisible] = useState<boolean>(ticket.mode !== 'full');
+  const [hudPinned, setHudPinned] = useState<boolean>(ticket.mode !== 'full');
+  const hudVisibleRef = useRef<boolean>(hudVisible);
+  hudVisibleRef.current = hudVisible;
+
   const clientRef = useRef<RemoteRTCClient | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const desktopPaneRef = useRef<HTMLDivElement | null>(null);
@@ -136,18 +150,37 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     }
   };
 
-  // Global capture-phase shortcut: Ctrl + Alt + Q to release/recapture remote control cleanly
+  // Global capture-phase shortcuts:
+  // - Ctrl + Alt + Q: release / recapture remote control
+  // - Ctrl + Alt + H: toggle floating top control bar (HUD)
   useEffect(() => {
     const onGlobalKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.altKey && (e.code === 'KeyQ' || e.key.toLowerCase() === 'q')) {
         e.preventDefault();
         e.stopPropagation();
         toggleCaptureControl();
+      } else if (e.ctrlKey && e.altKey && (e.code === 'KeyH' || e.key.toLowerCase() === 'h')) {
+        e.preventDefault();
+        e.stopPropagation();
+        setHudVisible((v) => !v);
       }
     };
     window.addEventListener('keydown', onGlobalKeyDown, true);
     return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
   }, []);
+
+  // Track exact viewport pane dimensions so 'fit' mode never clips top/bottom and preserves pixel-accurate coordinates
+  useEffect(() => {
+    const el = desktopPaneRef.current;
+    if (!el) return;
+    const update = () => {
+      setPaneSize({ w: el.clientWidth, h: el.clientHeight });
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [activeView]);
 
   useEffect(() => {
     const client = new RemoteRTCClient(ticket, {
@@ -161,7 +194,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
             if (st === 'lan' && cur.fps === 15 && cur.quality === 60) {
               const lanBoost: VideoQualityPreset = {
                 ...cur,
-                fps: 24,
+                fps: 45,
                 quality: 80,
                 scale: 0.85,
                 display: cur.display,
@@ -193,6 +226,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           if (canvas.width !== w || canvas.height !== h) {
             canvas.width = w;
             canvas.height = h;
+            setFrameSize({ w, h });
           }
           const ctx = canvas.getContext('2d');
           ctx?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
@@ -502,10 +536,51 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     setShowNativeRemote(false);
   };
 
+  // Compute exact display frame box style so 'fit' shows 100% of screen without top/bottom clipping
+  const frameBoxStyle: React.CSSProperties = (() => {
+    const fw = frameSize.w || 1920;
+    const fh = frameSize.h || 1080;
+    if (displayFit === 'fill') {
+      return { width: '100%', height: '100%' };
+    }
+    if (displayFit === 'actual') {
+      return { width: `${fw}px`, height: `${fh}px`, flexShrink: 0 };
+    }
+    if (paneSize.w > 0 && paneSize.h > 0) {
+      const ratio = Math.min(paneSize.w / fw, paneSize.h / fh);
+      return {
+        width: `${Math.max(1, Math.floor(fw * ratio))}px`,
+        height: `${Math.max(1, Math.floor(fh * ratio))}px`,
+      };
+    }
+    return { width: '100%', height: '100%' };
+  })();
+
+  const effectiveHudShown = activeView === 'terminal' || hudPinned || hudVisible || showSettings || showClipboard || showHotkeys || showNativeRemote;
+
   return (
     <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-[#060910] select-none overflow-hidden">
-      {/* Top Control HUD */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-[#0d1424] text-xs overflow-x-auto">
+      {/* Subtle top-center pull-tab when HUD is hidden (click or press Ctrl+Alt+H to reveal) */}
+      {!effectiveHudShown && (
+        <button
+          onClick={() => setHudVisible(true)}
+          title="点击或按 Ctrl + Alt + H 唤出顶部控制栏"
+          className="fixed top-0 left-1/2 -translate-x-1/2 z-40 group px-4 py-1 rounded-b-xl bg-slate-900/55 hover:bg-slate-900/95 border-x border-b border-slate-700/50 text-[10px] text-slate-300/75 hover:text-white backdrop-blur transition-all flex items-center gap-1.5"
+        >
+          <span className="w-6 h-1 rounded-full bg-slate-400/70 group-hover:bg-sky-400 transition" />
+          <span className="hidden group-hover:inline">Ctrl+Alt+H 呼出控制栏</span>
+        </button>
+      )}
+
+      {/* Top Control HUD (floats over desktop when auto-hide is enabled so screen height stays 100%) */}
+      {effectiveHudShown && (
+        <div
+          className={`${
+            activeView !== 'terminal' && !hudPinned
+              ? 'absolute top-0 inset-x-0 z-40 bg-[#0d1424]/92 backdrop-blur-md shadow-2xl'
+              : 'relative bg-[#0d1424]'
+          } flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 text-xs overflow-x-auto`}
+        >
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={onExit}
@@ -593,6 +668,36 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
                 </>
               )}
             </button>
+          )}
+
+          {/* Display fit switcher (fit / fill / 1:1) */}
+          {activeView !== 'terminal' && (
+            <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-[11px]">
+              {(
+                [
+                  { id: 'fit', label: '完整' },
+                  { id: 'fill', label: '铺满' },
+                  { id: 'actual', label: '1:1' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => setDisplayFit(m.id)}
+                  className={`px-2 py-1 rounded-md transition ${
+                    displayFit === m.id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                  title={
+                    m.id === 'fit'
+                      ? '按比例完整显示整个画面（不裁切上下边缘）'
+                      : m.id === 'fill'
+                      ? '拉伸铺满整个浏览器窗口'
+                      : '按远端原始分辨率 1:1 像素显示（支持滚动查看）'
+                  }
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
           )}
 
           {/* Direct Quality / FPS pill */}
@@ -699,8 +804,28 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
+
+          {activeView !== 'terminal' && (
+            <button
+              onClick={() => {
+                if (hudPinned) {
+                  setHudPinned(false);
+                  setHudVisible(false);
+                  closeAllPopovers();
+                } else {
+                  setHudVisible(false);
+                  closeAllPopovers();
+                }
+              }}
+              className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] transition"
+              title="隐藏顶栏（按 Ctrl + Alt + H 随时唤出）"
+            >
+              隐藏
+            </button>
+          )}
         </div>
       </div>
+      )}
 
       {/* Popover: Native OS Remote (RDP 3389 / VNC 5900) */}
       {showNativeRemote && (
@@ -869,9 +994,10 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
               {[
                 { label: '极低带宽', fps: 5, quality: 35, scale: 0.35 },
                 { label: '弱网省流', fps: 10, quality: 45, scale: 0.5 },
-                { label: '标准均衡', fps: 15, quality: 60, scale: 0.65 },
-                { label: '流畅高清', fps: 24, quality: 78, scale: 0.85 },
-                { label: '⚡内网极速', fps: 30, quality: 90, scale: 1.0 },
+                { label: '标准均衡', fps: 20, quality: 60, scale: 0.65 },
+                { label: '流畅高清', fps: 30, quality: 75, scale: 0.85 },
+                { label: '⚡内网60帧', fps: 60, quality: 80, scale: 0.85 },
+                { label: '⚡原画60帧', fps: 60, quality: 90, scale: 1.0 },
               ].map((p) => (
                 <button
                   key={p.label}
@@ -889,9 +1015,9 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">帧率上限（当前 {videoPreset.fps} FPS）</label>
+            <label className="block text-slate-400 mb-1">帧率上限（当前 {videoPreset.fps} FPS，内网最高 60 FPS）</label>
             <div className="grid grid-cols-6 gap-1">
-              {[5, 10, 15, 20, 24, 30].map((fps) => (
+              {[10, 15, 24, 30, 45, 60].map((fps) => (
                 <button
                   key={fps}
                   onClick={() => applyVideoPreset({ fps })}
@@ -1001,9 +1127,11 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
             onTouchEnd={handleTouchEnd}
             className={`${
               activeView === 'split'
-                ? 'flex-1 md:w-3/5 min-w-0 border-b md:border-b-0 md:border-r border-slate-800'
-                : 'flex-1 min-w-0'
-            } relative flex items-center justify-center bg-black overflow-hidden outline-none touch-none cursor-default`}
+                ? 'flex-1 md:w-3/5 min-w-0 min-h-0 border-b md:border-b-0 md:border-r border-slate-800'
+                : 'flex-1 min-w-0 min-h-0'
+            } relative flex ${
+              displayFit === 'actual' ? 'items-start justify-start overflow-auto' : 'items-center justify-center overflow-hidden'
+            } bg-black outline-none touch-none cursor-default`}
           >
             {!isConnected && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 z-20 gap-3">
@@ -1012,17 +1140,23 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
               </div>
             )}
 
-            <div className="relative inline-flex max-w-full max-h-full items-center justify-center">
+            <div style={frameBoxStyle} className="relative">
               <video
                 ref={videoRef}
                 autoPlay
                 playsInline
                 muted
-                className={`max-w-full max-h-full object-contain ${usingH264 ? 'block' : 'hidden'}`}
+                onLoadedMetadata={(e) => {
+                  const v = e.currentTarget;
+                  if (v.videoWidth && v.videoHeight) {
+                    setFrameSize({ w: v.videoWidth, h: v.videoHeight });
+                  }
+                }}
+                className={`w-full h-full ${displayFit === 'fill' ? 'object-fill' : 'object-contain'} ${usingH264 ? 'block' : 'hidden'}`}
               />
               <canvas
                 ref={canvasRef}
-                className={`max-w-full max-h-full object-contain ${usingH264 ? 'hidden' : 'block'}`}
+                className={`w-full h-full ${usingH264 ? 'hidden' : 'block'}`}
               />
               {/* Virtual pointer overlay in Mobile Touchpad Mode */}
               {showMobileBar && touchMode === 'touchpad' && isConnected && (

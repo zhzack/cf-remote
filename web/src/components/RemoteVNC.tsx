@@ -46,7 +46,8 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   const viewOnlyRef = useRef(false);
   viewOnlyRef.current = viewOnly;
 
-  const [scaleViewport, setScaleViewport] = useState(true);
+  const [displayFit, setDisplayFit] = useState<'fit' | 'fill' | 'actual'>('fit');
+  const [hudVisible, setHudVisible] = useState(false);
   const [qualityLevel, setQualityLevel] = useState(6);
   const [compressionLevel, setCompressionLevel] = useState(2);
   const [portInput, setPortInput] = useState(ticket.port || 5900);
@@ -72,13 +73,17 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     }
   };
 
-  // Global Ctrl+Alt+Q hotkey to release / recapture VNC control
+  // Global hotkeys: Ctrl+Alt+Q (release/recapture control), Ctrl+Alt+H (toggle floating top HUD)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.altKey && (e.code === 'KeyQ' || e.key.toLowerCase() === 'q')) {
         e.preventDefault();
         e.stopPropagation();
         toggleViewOnly();
+      } else if (e.ctrlKey && e.altKey && (e.code === 'KeyH' || e.key.toLowerCase() === 'h')) {
+        e.preventDefault();
+        e.stopPropagation();
+        setHudVisible((v) => !v);
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -107,7 +112,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       rfb = new RFB(screenRef.current, ticket.ws_url, {
         wsProtocols: [],
       });
-      rfb.scaleViewport = scaleViewport;
+      rfb.scaleViewport = displayFit !== 'actual';
       rfb.resizeSession = false;
       rfb.viewOnly = false;
       rfb.qualityLevel = qualityLevel;
@@ -200,10 +205,11 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     }
   };
 
-  const toggleScale = () => {
-    const next = !scaleViewport;
-    setScaleViewport(next);
-    if (rfbRef.current) rfbRef.current.scaleViewport = next;
+  const applyDisplayFit = (mode: 'fit' | 'fill' | 'actual') => {
+    setDisplayFit(mode);
+    if (rfbRef.current) {
+      rfbRef.current.scaleViewport = mode !== 'actual';
+    }
   };
 
   const toggleFullscreen = async () => {
@@ -216,10 +222,24 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     }
   };
 
+  const effectiveHudShown = hudVisible || showSettings || showClipboard || status !== 'connected';
+
   return (
     <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-[#060910] select-none overflow-hidden">
-      {/* Top HUD */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-[#0d1424] text-xs overflow-x-auto">
+      {!effectiveHudShown && (
+        <button
+          onClick={() => setHudVisible(true)}
+          title="点击或按 Ctrl + Alt + H 唤出顶部控制栏"
+          className="fixed top-0 left-1/2 -translate-x-1/2 z-40 group px-4 py-1 rounded-b-xl bg-slate-900/55 hover:bg-slate-900/95 border-x border-b border-slate-700/50 text-[10px] text-slate-300/75 hover:text-white backdrop-blur transition-all flex items-center gap-1.5"
+        >
+          <span className="w-6 h-1 rounded-full bg-slate-400/70 group-hover:bg-violet-400 transition" />
+          <span className="hidden group-hover:inline">Ctrl+Alt+H 呼出控制栏</span>
+        </button>
+      )}
+
+      {/* Floating Top HUD */}
+      {effectiveHudShown && (
+        <div className="absolute top-0 inset-x-0 z-40 flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-[#0d1424]/92 backdrop-blur-md shadow-2xl text-xs overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={onExit}
@@ -272,16 +292,25 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             )}
           </button>
 
-          <button
-            onClick={toggleScale}
-            className={`px-2.5 py-1.5 rounded-lg border text-[11px] transition ${
-              scaleViewport
-                ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
-                : 'border-slate-700 bg-slate-800 text-slate-300'
-            }`}
-          >
-            {scaleViewport ? '自适应缩放' : '原始 1:1'}
-          </button>
+          <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-[11px]">
+            {(
+              [
+                { id: 'fit', label: '完整' },
+                { id: 'fill', label: '铺满' },
+                { id: 'actual', label: '1:1' },
+              ] as const
+            ).map((m) => (
+              <button
+                key={m.id}
+                onClick={() => applyDisplayFit(m.id)}
+                className={`px-2 py-1 rounded-md transition ${
+                  displayFit === m.id ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
+                }`}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
 
           <button
             onClick={() => {
@@ -320,8 +349,21 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
           >
             {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
           </button>
+
+          <button
+            onClick={() => {
+              setHudVisible(false);
+              setShowSettings(false);
+              setShowClipboard(false);
+            }}
+            className="px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] transition"
+            title="隐藏顶栏（按 Ctrl + Alt + H 随时唤出）"
+          >
+            隐藏
+          </button>
         </div>
       </div>
+      )}
 
       {/* Quality & Port Popover */}
       {showSettings && (
@@ -521,7 +563,16 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
           </div>
         )}
 
-        <div ref={screenRef} className="w-full h-full touch-none [&_canvas]:!cursor-default" />
+        <div
+          ref={screenRef}
+          className={`w-full h-full touch-none [&_canvas]:!cursor-default ${
+            displayFit === 'fill'
+              ? '[&_canvas]:!w-full [&_canvas]:!h-full'
+              : displayFit === 'actual'
+              ? 'overflow-auto'
+              : ''
+          }`}
+        />
       </div>
     </div>
   );
