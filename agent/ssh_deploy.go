@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"strings"
 	"time"
 
@@ -21,6 +23,30 @@ type JumpSSHDeployTask struct {
 	PrivateKey    string `json:"private_key,omitempty"`
 	InstallShURL  string `json:"install_sh_url"`
 	InstallPs1URL string `json:"install_ps1_url"`
+}
+
+func validateJumpInstallURL(raw string) error {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return fmt.Errorf("install URL is required")
+	}
+	for _, r := range s {
+		if r <= 0x20 || r == 0x7f {
+			return fmt.Errorf("install URL contains forbidden whitespace or control characters")
+		}
+		switch r {
+		case '\'', '"', '`', '$', ';', '|', '&', '<', '>', '\\':
+			return fmt.Errorf("install URL contains forbidden character %q", r)
+		}
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return fmt.Errorf("invalid install URL: %w", err)
+	}
+	if !strings.EqualFold(u.Scheme, "https") || u.Host == "" {
+		return fmt.Errorf("install URL must use https scheme with a valid host")
+	}
+	return nil
 }
 
 func HandleJumpSSHDeployTask(reqID string, raw json.RawMessage, sendSig func(SignalMessage)) {
@@ -46,6 +72,18 @@ func HandleJumpSSHDeployTask(reqID string, raw json.RawMessage, sendSig func(Sig
 	}
 	if task.Port <= 0 || task.Port > 65535 {
 		task.Port = 22
+	}
+	if task.InstallShURL != "" {
+		if err := validateJumpInstallURL(task.InstallShURL); err != nil {
+			sendDone(false, "非法 install_sh_url: "+err.Error())
+			return
+		}
+	}
+	if task.InstallPs1URL != "" {
+		if err := validateJumpInstallURL(task.InstallPs1URL); err != nil {
+			sendDone(false, "非法 install_ps1_url: "+err.Error())
+			return
+		}
 	}
 
 	var auths []ssh.AuthMethod
@@ -94,12 +132,23 @@ func HandleJumpSSHDeployTask(reqID string, raw json.RawMessage, sendSig func(Sig
 	isWindows := strings.Contains(strings.ToUpper(unameOut), "WINDOWS") || unameOut == ""
 	var cmd string
 	if isWindows {
+		if err := validateJumpInstallURL(task.InstallPs1URL); err != nil {
+			sendDone(false, "非法 Windows 安装脚本 URL: "+err.Error())
+			return
+		}
 		sendLog("[LAN Jump] 目标系统: Windows OpenSSH，执行一键安装脚本...")
-		cmd = fmt.Sprintf(`powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '%s' | iex"`, task.InstallPs1URL)
+		cmd = fmt.Sprintf(`powershell -NoProfile -ExecutionPolicy Bypass -Command "irm '%s' | iex"`, strings.TrimSpace(task.InstallPs1URL))
 	} else {
+		if err := validateJumpInstallURL(task.InstallShURL); err != nil {
+			sendDone(false, "非法 Unix 安装脚本 URL: "+err.Error())
+			return
+		}
 		sendLog(fmt.Sprintf("[LAN Jump] 目标系统: %s，执行一键安装脚本...", unameOut))
-		cmd = fmt.Sprintf(`curl -fsSL '%s' | bash`, task.InstallShURL)
+		cmd = fmt.Sprintf(`curl -fsSL '%s' | bash`, strings.TrimSpace(task.InstallShURL))
 	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
 
 	sess, err := client.NewSession()
 	if err != nil {
@@ -115,6 +164,16 @@ func HandleJumpSSHDeployTask(reqID string, raw json.RawMessage, sendSig func(Sig
 		return
 	}
 
+	cmdDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = sess.Close()
+			_ = client.Close()
+		case <-cmdDone:
+		}
+	}()
+
 	doneCh := make(chan struct{}, 2)
 	stream := func(r io.Reader) {
 		sc := bufio.NewScanner(r)
@@ -129,8 +188,15 @@ func HandleJumpSSHDeployTask(reqID string, raw json.RawMessage, sendSig func(Sig
 	<-doneCh
 	<-doneCh
 
-	if err := sess.Wait(); err != nil {
-		sendDone(false, "安装脚本执行失败: "+err.Error())
+	waitErr := sess.Wait()
+	close(cmdDone)
+
+	if ctx.Err() == context.DeadlineExceeded {
+		sendDone(false, "内网跳板安装脚本执行超时（180s）")
+		return
+	}
+	if waitErr != nil {
+		sendDone(false, "安装脚本执行失败: "+waitErr.Error())
 		return
 	}
 	sendDone(true, "内网跳板远程部署成功")

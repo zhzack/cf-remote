@@ -242,6 +242,7 @@ func InjectHotkey(keys []string) {
 
 func SetClipboardText(text string) {
 	cmd := exec.Command("powershell", "-NoProfile", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())")
+	setHiddenProcAttr(cmd)
 	cmd.Stdin = strings.NewReader(text)
 	_ = cmd.Run()
 }

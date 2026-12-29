@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -20,7 +21,7 @@ import (
 
 // attachAgentTCPDataChannel bridges an incoming WebRTC P2P DataChannel ("tcp:<host>:<port>")
 // directly to a local TCP service on the target device (FRP XTCP-style zero-relay P2P!).
-func (ps *PeerSession) attachAgentTCPDataChannel(dc *webrtc.DataChannel, label string) {
+func (ps *PeerSession) attachAgentTCPDataChannel(dc *webrtc.DataChannel, label string, forceLocalhost bool) {
 	rest := strings.TrimPrefix(label, "tcp:")
 	host := "127.0.0.1"
 	port := 22
@@ -34,33 +35,98 @@ func (ps *PeerSession) attachAgentTCPDataChannel(dc *webrtc.DataChannel, label s
 	} else if p, err := strconv.Atoi(rest); err == nil && p > 0 && p <= 65535 {
 		port = p
 	}
+	if forceLocalhost {
+		host = "127.0.0.1"
+	}
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	var connMu sync.Mutex
 	var tcpConn net.Conn
+	var pending [][]byte
+	var flushing bool
+	var closed bool
+	closedCh := make(chan struct{})
+	var closeOnce sync.Once
+
+	markClosed := func() {
+		closeOnce.Do(func() { close(closedCh) })
+		connMu.Lock()
+		closed = true
+		c := tcpConn
+		tcpConn = nil
+		pending = nil
+		connMu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+	}
 
 	dc.OnOpen(func() {
 		c, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
 			log.Printf("[P2P-XTCP] Agent dial local %s failed: %v", addr, err)
+			markClosed()
 			_ = dc.Close()
 			return
 		}
+
 		connMu.Lock()
+		if closed {
+			connMu.Unlock()
+			_ = c.Close()
+			return
+		}
 		tcpConn = c
+		flushing = true
 		connMu.Unlock()
+
+		// Flush any early DataChannel packets that arrived while net.DialTimeout was in flight
+		for {
+			connMu.Lock()
+			if closed {
+				pending = nil
+				flushing = false
+				connMu.Unlock()
+				_ = c.Close()
+				return
+			}
+			if len(pending) == 0 {
+				flushing = false
+				connMu.Unlock()
+				break
+			}
+			batch := pending
+			pending = nil
+			connMu.Unlock()
+			for _, chunk := range batch {
+				_ = c.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				if _, wErr := c.Write(chunk); wErr != nil {
+					markClosed()
+					_ = dc.Close()
+					return
+				}
+			}
+		}
+
 		log.Printf("[P2P-XTCP] Agent P2P direct bridge opened -> %s", addr)
 
 		go func() {
 			defer func() {
-				_ = c.Close()
+				markClosed()
 				_ = dc.Close()
 			}()
 			buf := make([]byte, 16384)
 			for {
-				// Backpressure to avoid overflowing SCTP send queue
+				// Backpressure to avoid overflowing SCTP send queue; exit immediately on close
 				for dc.BufferedAmount() > 1024*1024 {
-					time.Sleep(5 * time.Millisecond)
+					if dc.ReadyState() != webrtc.DataChannelStateOpen {
+						return
+					}
+					select {
+					case <-closedCh:
+						return
+					case <-time.After(5 * time.Millisecond):
+					}
 				}
 				n, rErr := c.Read(buf)
 				if n > 0 {
@@ -76,28 +142,39 @@ func (ps *PeerSession) attachAgentTCPDataChannel(dc *webrtc.DataChannel, label s
 	})
 
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		if len(msg.Data) == 0 {
+			return
+		}
 		connMu.Lock()
+		if closed {
+			connMu.Unlock()
+			return
+		}
+		if tcpConn == nil || flushing {
+			if len(pending) < 512 {
+				pending = append(pending, append([]byte(nil), msg.Data...))
+			}
+			connMu.Unlock()
+			return
+		}
 		c := tcpConn
 		connMu.Unlock()
-		if c != nil && len(msg.Data) > 0 {
-			_, _ = c.Write(msg.Data)
+
+		_ = c.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		if _, wErr := c.Write(msg.Data); wErr != nil {
+			markClosed()
+			_ = dc.Close()
 		}
 	})
 
 	dc.OnClose(func() {
-		connMu.Lock()
-		c := tcpConn
-		tcpConn = nil
-		connMu.Unlock()
-		if c != nil {
-			_ = c.Close()
-		}
+		markClosed()
 	})
 }
 
 // BridgeConnOverP2PXTCP attempts a direct WebRTC P2P UDP/SCTP tunnel (STUN hole-punching + IPv6 direct,
 // NO TURN relay) to target device's local_host:local_port, bypassing ECS bandwidth limits completely!
-// Returns nil only after the session finishes cleanly; returns an error within ~2.8s if P2P cannot punch through,
+// Returns nil only after the session finishes cleanly; returns an error within ~3.5s if P2P cannot punch through,
 // allowing the caller to fall back seamlessly to the 20ms direct domestic ECS relay.
 func BridgeConnOverP2PXTCP(
 	clientConn net.Conn,
@@ -175,6 +252,7 @@ func BridgeConnOverP2PXTCP(
 	openedCh := make(chan struct{})
 	closedCh := make(chan struct{})
 	var openOnce, closeOnce sync.Once
+	var established atomic.Bool
 
 	dc.OnOpen(func() {
 		openOnce.Do(func() { close(openedCh) })
@@ -183,7 +261,13 @@ func BridgeConnOverP2PXTCP(
 		closeOnce.Do(func() { close(closedCh) })
 	})
 	dc.OnMessage(func(msg webrtc.DataChannelMessage) {
+		// Never write into clientConn until P2P has won the select and established=true,
+		// preventing late/stale frames from corrupting a Tier-3 WSS fallback on timeout.
+		if !established.Load() {
+			return
+		}
 		if len(msg.Data) > 0 {
+			_ = clientConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 			if _, wErr := clientConn.Write(msg.Data); wErr != nil {
 				closeOnce.Do(func() { close(closedCh) })
 			}
@@ -230,6 +314,7 @@ func BridgeConnOverP2PXTCP(
 	// Wait up to 3.5 seconds for direct P2P hole-punching
 	select {
 	case <-openedCh:
+		established.Store(true)
 		log.Printf("[P2P-XTCP] Direct P2P tunnel established -> %s:%d (zero ECS bandwidth!)", remoteHost, remotePort)
 	case err := <-sigErrCh:
 		return fmt.Errorf("p2p signal error: %w", err)
@@ -261,12 +346,19 @@ func BridgeConnOverP2PXTCP(
 	}()
 
 	// Pump local TCP <-> P2P DataChannel directly (zero ECS bandwidth!)
-
 	go func() {
 		buf := make([]byte, 16384)
 		for {
 			for dc.BufferedAmount() > 1024*1024 {
-				time.Sleep(5 * time.Millisecond)
+				if dc.ReadyState() != webrtc.DataChannelStateOpen {
+					closeOnce.Do(func() { close(closedCh) })
+					return
+				}
+				select {
+				case <-closedCh:
+					return
+				case <-time.After(5 * time.Millisecond):
+				}
 			}
 			n, rErr := clientConn.Read(buf)
 			if n > 0 {

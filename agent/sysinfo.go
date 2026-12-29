@@ -61,7 +61,7 @@ func DetectLocalSSHPort() int {
 	if DetectLocalPortOpen(22) {
 		return 22
 	}
-	return 22
+	return 0
 }
 
 func HasFFmpeg() bool {

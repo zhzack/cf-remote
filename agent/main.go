@@ -15,11 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+var globalActivePeerSessions atomic.Int32
 
 type AgentConfig struct {
 	ControlURL   string `json:"control_url"`
@@ -74,7 +77,8 @@ func pairDevice(controlURL, pairCode, name, slug, configPath string) (*AgentConf
 		"slug":    strings.TrimSpace(slug),
 		"sysinfo": info,
 	})
-	resp, err := http.Post(controlURL+"/api/devices/register", "application/json", bytes.NewReader(reqBody))
+	client := &http.Client{Timeout: 15 * time.Second}
+	resp, err := client.Post(controlURL+"/api/devices/register", "application/json", bytes.NewReader(reqBody))
 	if err != nil {
 		return nil, fmt.Errorf("request register failed: %w", err)
 	}
@@ -170,7 +174,10 @@ func dialRelayURL(wsBase, token string, directNoProxy bool) (*websocket.Conn, er
 
 func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
 	HideDetachedConsole()
-	StartLANFingerprintServer(cfg.DeviceID)
+	SetOTABusyChecker(func() bool {
+		return globalActivePeerSessions.Load() > 0 || globalActiveSSHTCPCount.Load() > 0
+	})
+	StartLANFingerprintServer(cfg.DeviceID, cfg.ControlURL)
 	StartAutoOTAUpdater(cfg.ControlURL, stopCh)
 	backoff := 2 * time.Second
 
@@ -288,20 +295,18 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 	var sessMu sync.Mutex
 	sessions := make(map[string]*PeerSession)
 	sshTCP := NewSSHTCPManager(sendSig)
-	SetOTABusyChecker(func() bool {
-		sessMu.Lock()
-		n := len(sessions)
-		sessMu.Unlock()
-		return n > 0 || sshTCP.ActiveCount() > 0
-	})
 	defer func() {
-		SetOTABusyChecker(nil)
 		sshTCP.CloseAll()
 		sessMu.Lock()
-		for _, s := range sessions {
-			s.Close()
+		toClose := make([]*PeerSession, 0, len(sessions))
+		for id, s := range sessions {
+			delete(sessions, id)
+			toClose = append(toClose, s)
 		}
 		sessMu.Unlock()
+		for _, s := range toClose {
+			s.Close()
+		}
 	}()
 
 	done := make(chan struct{})
@@ -365,17 +370,29 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 		case "session_start":
 			var p SessionStartPayload
 			_ = json.Unmarshal(msg.Payload, &p)
-			ps, err := NewPeerSession(msg.SessionID, p.Mode, p.ICEServers, sendSig)
+			sid := msg.SessionID
+			var ps *PeerSession
+			var err error
+			ps, err = NewPeerSession(sid, p.Mode, p.ICEServers, sendSig, func() {
+				sessMu.Lock()
+				if cur, ok := sessions[sid]; ok && cur == ps {
+					delete(sessions, sid)
+				}
+				sessMu.Unlock()
+				globalActivePeerSessions.Add(-1)
+			})
 			if err != nil {
-				sendSig(SignalMessage{Type: "error", SessionID: msg.SessionID, Error: err.Error()})
+				sendSig(SignalMessage{Type: "error", SessionID: sid, Error: err.Error()})
 				continue
 			}
+			globalActivePeerSessions.Add(1)
 			sessMu.Lock()
-			if old, ok := sessions[msg.SessionID]; ok {
+			old := sessions[sid]
+			sessions[sid] = ps
+			sessMu.Unlock()
+			if old != nil {
 				old.Close()
 			}
-			sessions[msg.SessionID] = ps
-			sessMu.Unlock()
 
 		case "offer":
 			sessMu.Lock()
@@ -405,11 +422,14 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 
 		case "session_end":
 			sessMu.Lock()
-			if ps, ok := sessions[msg.SessionID]; ok {
+			ps, ok := sessions[msg.SessionID]
+			if ok {
 				delete(sessions, msg.SessionID)
-				ps.Close()
 			}
 			sessMu.Unlock()
+			if ok && ps != nil {
+				ps.Close()
+			}
 
 		case "http_proxy_req":
 			go HandleHTTPProxyRequest(msg.ReqID, msg.Payload, sendSig)
@@ -432,7 +452,7 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 			if ctrl == "" {
 				ctrl = controlURL
 			}
-			go CheckAndApplyOTA(ctrl, p.DirectDLURL, p.TargetVersion, p.Force)
+			go CheckAndApplyOTA(ctrl, p.DirectDLURL, p.TargetVersion, p.Force, stopCh)
 		}
 	}
 }
@@ -515,6 +535,8 @@ func main() {
 	configPath := flag.String("config", defaultConfigPath(), "Path to config file")
 	showInfo := flag.Bool("info", false, "Print detected system info and exit")
 	flag.Parse()
+
+	SetActiveConfigPath(*configPath)
 
 	if *showInfo {
 		b, _ := json.MarshalIndent(CollectSysInfo(), "", "  ")

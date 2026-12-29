@@ -86,6 +86,12 @@ export interface VNCTicketResponse {
   ws_url: string;
   port: number;
   via_edge_do?: boolean;
+  rtc?: {
+    session_id: string;
+    relay_ws_url: string;
+    token: string;
+    ice_servers: RTCIceServer[];
+  };
   device: {
     id: string;
     name: string;

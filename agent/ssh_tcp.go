@@ -12,20 +12,56 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
 
+var globalActiveSSHTCPCount atomic.Int32
+
+type sshTCPStream struct {
+	reqID     string
+	conn      net.Conn
+	outCh     chan []byte
+	closeCh   chan struct{}
+	closeOnce sync.Once
+}
+
+func (s *sshTCPStream) Enqueue(data []byte) bool {
+	select {
+	case <-s.closeCh:
+		return false
+	default:
+	}
+	select {
+	case <-s.closeCh:
+		return false
+	case s.outCh <- data:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *sshTCPStream) Close() {
+	s.closeOnce.Do(func() {
+		close(s.closeCh)
+		if s.conn != nil {
+			_ = s.conn.Close()
+		}
+	})
+}
+
 type SSHTCPManager struct {
 	mu      sync.Mutex
-	conns   map[string]net.Conn
+	conns   map[string]*sshTCPStream
 	sendSig func(SignalMessage)
 }
 
 func NewSSHTCPManager(sendSig func(SignalMessage)) *SSHTCPManager {
 	return &SSHTCPManager{
-		conns:   make(map[string]net.Conn),
+		conns:   make(map[string]*sshTCPStream),
 		sendSig: sendSig,
 	}
 }
@@ -36,63 +72,113 @@ func (m *SSHTCPManager) ActiveCount() int {
 	return len(m.conns)
 }
 
-func (m *SSHTCPManager) HandleMessage(msg SignalMessage) {
-	switch msg.Type {
-	case "ssh_tcp_open":
-		var p struct {
-			Host string `json:"host"`
-			Port int    `json:"port"`
-		}
-		_ = json.Unmarshal(msg.Payload, &p)
-		if p.Port <= 0 || p.Port > 65535 {
-			p.Port = 22
-		}
-		targetHost := strings.TrimSpace(p.Host)
-		if targetHost == "" {
-			targetHost = "127.0.0.1"
-		}
-		addr := net.JoinHostPort(targetHost, fmt.Sprintf("%d", p.Port))
-		c, err := net.DialTimeout("tcp", addr, 5*time.Second)
-		if err != nil {
-			log.Printf("[SSH-TCP] Dial local %s failed: %v", addr, err)
-			m.sendSig(SignalMessage{Type: "ssh_tcp_close", ReqID: msg.ReqID, Error: err.Error()})
-			return
-		}
-		m.mu.Lock()
-		m.conns[msg.ReqID] = c
+func (m *SSHTCPManager) removeStream(reqID string, target *sshTCPStream) bool {
+	m.mu.Lock()
+	cur, ok := m.conns[reqID]
+	if ok && (target == nil || cur == target) {
+		delete(m.conns, reqID)
 		m.mu.Unlock()
+		globalActiveSSHTCPCount.Add(-1)
+		cur.Close()
+		return true
+	}
+	m.mu.Unlock()
+	return false
+}
 
-		go func(reqID string, conn net.Conn) {
-			defer func() {
-				_ = conn.Close()
-				m.mu.Lock()
-				delete(m.conns, reqID)
-				m.mu.Unlock()
+func (m *SSHTCPManager) openStream(reqID string, rawPayload json.RawMessage) {
+	var p struct {
+		Host string `json:"host"`
+		Port int    `json:"port"`
+	}
+	_ = json.Unmarshal(rawPayload, &p)
+	if p.Port <= 0 || p.Port > 65535 {
+		p.Port = 22
+	}
+	targetHost := strings.TrimSpace(p.Host)
+	if targetHost == "" {
+		targetHost = "127.0.0.1"
+	}
+	addr := net.JoinHostPort(targetHost, fmt.Sprintf("%d", p.Port))
+	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		log.Printf("[SSH-TCP] Dial local %s failed: %v", addr, err)
+		m.sendSig(SignalMessage{Type: "ssh_tcp_close", ReqID: reqID, Error: err.Error()})
+		return
+	}
+
+	st := &sshTCPStream{
+		reqID:   reqID,
+		conn:    c,
+		outCh:   make(chan []byte, 128),
+		closeCh: make(chan struct{}),
+	}
+
+	m.mu.Lock()
+	if old, exists := m.conns[reqID]; exists {
+		old.Close()
+	} else {
+		globalActiveSSHTCPCount.Add(1)
+	}
+	m.conns[reqID] = st
+	m.mu.Unlock()
+
+	// Dedicated writer goroutine (prevents slow local TCP writes from stalling Agent WS read loop)
+	go func() {
+		defer func() {
+			if m.removeStream(reqID, st) {
 				m.sendSig(SignalMessage{Type: "ssh_tcp_close", ReqID: reqID})
-			}()
-			buf := make([]byte, 16384)
-			for {
-				n, err := conn.Read(buf)
-				if n > 0 {
-					m.sendSig(SignalMessage{
-						Type:  "ssh_tcp_data",
-						ReqID: reqID,
-						Payload: mustJSON(map[string]string{
-							"b64": base64.StdEncoding.EncodeToString(buf[:n]),
-						}),
-					})
-				}
-				if err != nil {
+			}
+		}()
+		for {
+			select {
+			case <-st.closeCh:
+				return
+			case data := <-st.outCh:
+				_ = c.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				if _, wErr := c.Write(data); wErr != nil {
 					return
 				}
 			}
-		}(msg.ReqID, c)
+		}
+	}()
+
+	// Reader goroutine: local TCP -> Relay Agent WS
+	go func() {
+		defer func() {
+			if m.removeStream(reqID, st) {
+				m.sendSig(SignalMessage{Type: "ssh_tcp_close", ReqID: reqID})
+			}
+		}()
+		buf := make([]byte, 16384)
+		for {
+			n, rErr := c.Read(buf)
+			if n > 0 {
+				m.sendSig(SignalMessage{
+					Type:  "ssh_tcp_data",
+					ReqID: reqID,
+					Payload: mustJSON(map[string]string{
+						"b64": base64.StdEncoding.EncodeToString(buf[:n]),
+					}),
+				})
+			}
+			if rErr != nil {
+				return
+			}
+		}
+	}()
+}
+
+func (m *SSHTCPManager) HandleMessage(msg SignalMessage) {
+	switch msg.Type {
+	case "ssh_tcp_open":
+		go m.openStream(msg.ReqID, msg.Payload)
 
 	case "ssh_tcp_data":
 		m.mu.Lock()
-		c := m.conns[msg.ReqID]
+		st := m.conns[msg.ReqID]
 		m.mu.Unlock()
-		if c == nil {
+		if st == nil {
 			return
 		}
 		var p struct {
@@ -100,27 +186,72 @@ func (m *SSHTCPManager) HandleMessage(msg SignalMessage) {
 		}
 		if err := json.Unmarshal(msg.Payload, &p); err == nil && p.B64 != "" {
 			if raw, err := base64.StdEncoding.DecodeString(p.B64); err == nil {
-				_, _ = c.Write(raw)
+				if !st.Enqueue(raw) {
+					if m.removeStream(msg.ReqID, st) {
+						go m.sendSig(SignalMessage{Type: "ssh_tcp_close", ReqID: msg.ReqID})
+					}
+				}
 			}
 		}
 
 	case "ssh_tcp_close":
-		m.mu.Lock()
-		if c, ok := m.conns[msg.ReqID]; ok {
-			delete(m.conns, msg.ReqID)
-			_ = c.Close()
-		}
-		m.mu.Unlock()
+		m.removeStream(msg.ReqID, nil)
 	}
 }
 
 func (m *SSHTCPManager) CloseAll() {
 	m.mu.Lock()
-	for id, c := range m.conns {
-		_ = c.Close()
+	removed := len(m.conns)
+	for id, st := range m.conns {
+		st.Close()
 		delete(m.conns, id)
 	}
 	m.mu.Unlock()
+	if removed > 0 {
+		globalActiveSSHTCPCount.Add(-int32(removed))
+	}
+}
+
+// attachWSKeepalive sets 90s read deadlines, Pong/Ping handlers, and a 25s Ping heartbeat goroutine.
+func attachWSKeepalive(wsConn *websocket.Conn, writeMu *sync.Mutex) func() {
+	_ = wsConn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	wsConn.SetPongHandler(func(string) error {
+		return wsConn.SetReadDeadline(time.Now().Add(90 * time.Second))
+	})
+	wsConn.SetPingHandler(func(appData string) error {
+		_ = wsConn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		writeMu.Lock()
+		_ = wsConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+		err := wsConn.WriteMessage(websocket.PongMessage, []byte(appData))
+		writeMu.Unlock()
+		return err
+	})
+
+	stopCh := make(chan struct{})
+	var stopOnce sync.Once
+	go func() {
+		tk := time.NewTicker(25 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-tk.C:
+				writeMu.Lock()
+				_ = wsConn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+				err := wsConn.WriteMessage(websocket.PingMessage, nil)
+				writeMu.Unlock()
+				if err != nil {
+					_ = wsConn.Close()
+					return
+				}
+			case <-stopCh:
+				return
+			}
+		}
+	}()
+
+	return func() {
+		stopOnce.Do(func() { close(stopCh) })
+	}
 }
 
 // RunSSHProxy implements `remote-agent ssh-proxy <host> [port]` for OpenSSH ProxyCommand.
@@ -215,13 +346,21 @@ func RunSSHProxy(controlURL, host string, port int, ssoToken, configPath string)
 	fmt.Fprintf(os.Stderr, "[cf-remote] %s SSH tunnel -> %s\n", routeLabel, host)
 	defer wsConn.Close()
 
+	var wsWriteMu sync.Mutex
+	stopKeepalive := attachWSKeepalive(wsConn, &wsWriteMu)
+	defer stopKeepalive()
+
 	done := make(chan struct{}, 2)
 	go func() {
 		buf := make([]byte, 16384)
 		for {
 			n, err := os.Stdin.Read(buf)
 			if n > 0 {
-				if wErr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n]); wErr != nil {
+				wsWriteMu.Lock()
+				_ = wsConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				wErr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n])
+				wsWriteMu.Unlock()
+				if wErr != nil {
 					break
 				}
 			}
@@ -237,6 +376,7 @@ func RunSSHProxy(controlURL, host string, port int, ssoToken, configPath string)
 			if err != nil {
 				break
 			}
+			_ = wsConn.SetReadDeadline(time.Now().Add(90 * time.Second))
 			if mt == websocket.BinaryMessage || mt == websocket.TextMessage {
 				if _, wErr := os.Stdout.Write(data); wErr != nil {
 					break
@@ -384,13 +524,21 @@ func bridgeSingleTCPConn(clientConn net.Conn, controlURL, host string, remotePor
 	log.Printf("[tcp-proxy] %s -> %s:%d", routeLabel, host, remotePort)
 	defer wsConn.Close()
 
+	var wsWriteMu sync.Mutex
+	stopKeepalive := attachWSKeepalive(wsConn, &wsWriteMu)
+	defer stopKeepalive()
+
 	done := make(chan struct{}, 2)
 	go func() {
 		buf := make([]byte, 32768)
 		for {
 			n, err := clientConn.Read(buf)
 			if n > 0 {
-				if wErr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n]); wErr != nil {
+				wsWriteMu.Lock()
+				_ = wsConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				wErr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n])
+				wsWriteMu.Unlock()
+				if wErr != nil {
 					break
 				}
 			}
@@ -406,7 +554,9 @@ func bridgeSingleTCPConn(clientConn net.Conn, controlURL, host string, remotePor
 			if err != nil {
 				break
 			}
+			_ = wsConn.SetReadDeadline(time.Now().Add(90 * time.Second))
 			if mt == websocket.BinaryMessage || mt == websocket.TextMessage {
+				_ = clientConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 				if _, wErr := clientConn.Write(data); wErr != nil {
 					break
 				}

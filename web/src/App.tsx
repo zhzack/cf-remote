@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { Suspense, useEffect, useState, useCallback, useRef } from 'react';
 import {
   Monitor,
   Shield,
@@ -24,13 +24,50 @@ import {
   VNCTicketResponse,
 } from './types';
 import { DeviceList } from './components/DeviceList';
-import { PairDeviceModal } from './components/PairDeviceModal';
-import { RemoteDesktop } from './components/RemoteDesktop';
-import { RemoteVNC } from './components/RemoteVNC';
-import { NativeRDPModal } from './components/NativeRDPModal';
-import { ServicesPanel } from './components/ServicesPanel';
-import { RelayNodesPanel } from './components/RelayNodesPanel';
-import { ForwardsPanel } from './components/ForwardsPanel';
+
+const PairDeviceModal = React.lazy(() =>
+  import('./components/PairDeviceModal').then((m) => ({ default: m.PairDeviceModal }))
+);
+const RemoteDesktop = React.lazy(() =>
+  import('./components/RemoteDesktop').then((m) => ({ default: m.RemoteDesktop }))
+);
+const RemoteVNC = React.lazy(() =>
+  import('./components/RemoteVNC').then((m) => ({ default: m.RemoteVNC }))
+);
+const NativeRDPModal = React.lazy(() =>
+  import('./components/NativeRDPModal').then((m) => ({ default: m.NativeRDPModal }))
+);
+const ServicesPanel = React.lazy(() =>
+  import('./components/ServicesPanel').then((m) => ({ default: m.ServicesPanel }))
+);
+const RelayNodesPanel = React.lazy(() =>
+  import('./components/RelayNodesPanel').then((m) => ({ default: m.RelayNodesPanel }))
+);
+const ForwardsPanel = React.lazy(() =>
+  import('./components/ForwardsPanel').then((m) => ({ default: m.ForwardsPanel }))
+);
+
+const FullscreenFallback = (
+  <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060910] text-slate-300 gap-3 text-sm">
+    <div className="w-6 h-6 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+    <span>正在加载远程会话模块...</span>
+  </div>
+);
+
+const PanelFallback = (
+  <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-12 flex items-center justify-center gap-3 text-xs text-slate-400">
+    <div className="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+    <span>正在加载面板...</span>
+  </div>
+);
+
+function auditModeLabel(mode: string): string {
+  if (mode === 'vnc' || mode.startsWith('native-vnc')) return '原生 VNC';
+  if (mode === 'rdp' || mode.startsWith('native-rdp')) return '原生 RDP';
+  if (mode === 'ssh') return 'SSH 密码终端';
+  if (mode === 'terminal') return '远程终端';
+  return '远程桌面';
+}
 
 interface SessionRouteTarget {
   deviceId: string;
@@ -114,16 +151,36 @@ export default function App() {
   const [sessionRoute, setSessionRoute] = useState<SessionRouteTarget | null>(() => parseSessionRoute());
   const [sessionError, setSessionError] = useState<string>('');
   const [toast, setToast] = useState('');
+  const toastTimerRef = useRef<number | null>(null);
+  const pushUpdateTimersRef = useRef<number[]>([]);
 
   // Dedicated r-<slug>.b1uegrey.xyz portal state
   const dedicatedSlug = detectDedicatedDeviceSlug();
   const [dedicatedDevice, setDedicatedDevice] = useState<any>(null);
   const [copiedSshCfg, setCopiedSshCfg] = useState(false);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
-    setTimeout(() => setToast(''), 3200);
-  };
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast('');
+      toastTimerRef.current = null;
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      for (const id of pushUpdateTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      pushUpdateTimersRef.current = [];
+    };
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -383,9 +440,14 @@ export default function App() {
       showToast(
         `${res.synced_ecs ? '已自动同步 ECS 最新缓存，并' : '已'}向 ${res.count} 台在线设备推送 v${res.target_version}（空闲设备约 5 秒内自动更新，使用中的设备将在空闲后自动更新）`
       );
-      setTimeout(() => loadDevices(), 6000);
-      setTimeout(() => loadDevices(), 14000);
-      setTimeout(() => loadDevices(), 24000);
+      for (const id of pushUpdateTimersRef.current) {
+        window.clearTimeout(id);
+      }
+      pushUpdateTimersRef.current = [
+        window.setTimeout(() => loadDevices(), 6000),
+        window.setTimeout(() => loadDevices(), 14000),
+        window.setTimeout(() => loadDevices(), 24000),
+      ];
     } catch (e: any) {
       showToast(e.message || '推送更新失败');
     }
@@ -456,20 +518,24 @@ export default function App() {
 
     if (activeTicket) {
       return (
-        <RemoteDesktop
-          ticket={activeTicket}
-          initialDisplay={initialDisplay}
-          onExit={exitSession}
-        />
+        <Suspense fallback={FullscreenFallback}>
+          <RemoteDesktop
+            ticket={activeTicket}
+            initialDisplay={initialDisplay}
+            onExit={exitSession}
+          />
+        </Suspense>
       );
     }
     if (activeVNCTicket) {
       return (
-        <RemoteVNC
-          ticket={activeVNCTicket}
-          onChangePort={(port) => handleConnectVNC(activeVNCTicket.device, port)}
-          onExit={exitSession}
-        />
+        <Suspense fallback={FullscreenFallback}>
+          <RemoteVNC
+            ticket={activeVNCTicket}
+            onChangePort={(port) => handleConnectVNC(activeVNCTicket.device, port)}
+            onExit={exitSession}
+          />
+        </Suspense>
       );
     }
 
@@ -695,16 +761,27 @@ export default function App() {
             }}
             onUpdateDevice={handleUpdateDevice}
             onDeleteDevice={handleDeleteDevice}
+            onToast={showToast}
           />
         )}
 
-        {tab === 'forwards' && <ForwardsPanel devices={devices} onToast={showToast} />}
-
-        {tab === 'services' && (
-          <ServicesPanel devices={devices} preselectedDeviceId={selectedServiceDeviceId} onToast={showToast} />
+        {tab === 'forwards' && (
+          <Suspense fallback={PanelFallback}>
+            <ForwardsPanel devices={devices} onToast={showToast} />
+          </Suspense>
         )}
 
-        {tab === 'relays' && <RelayNodesPanel onToast={showToast} />}
+        {tab === 'services' && (
+          <Suspense fallback={PanelFallback}>
+            <ServicesPanel devices={devices} preselectedDeviceId={selectedServiceDeviceId} onToast={showToast} />
+          </Suspense>
+        )}
+
+        {tab === 'relays' && (
+          <Suspense fallback={PanelFallback}>
+            <RelayNodesPanel onToast={showToast} />
+          </Suspense>
+        )}
 
         {tab === 'audit' && (
           <div className="rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden">
@@ -737,13 +814,7 @@ export default function App() {
                         <td className="px-4 py-2.5 text-slate-200">{l.device_name || l.device_id}</td>
                         <td className="px-4 py-2.5">
                           <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
-                            {l.mode === 'vnc'
-                              ? '原生 VNC'
-                              : l.mode === 'ssh'
-                              ? 'SSH 密码终端'
-                              : l.mode === 'terminal'
-                              ? '远程终端'
-                              : '远程桌面'}
+                            {auditModeLabel(l.mode)}
                           </span>
                         </td>
                         <td className="px-4 py-2.5 font-mono text-slate-400">{l.client_ip || '-'}</td>
@@ -757,39 +828,49 @@ export default function App() {
         )}
       </main>
 
-      <PairDeviceModal
-        open={pairOpen}
-        devices={devices}
-        onClose={() => {
-          setPairOpen(false);
-          loadDevices();
-        }}
-        onDeployed={() => loadDevices()}
-      />
+      {pairOpen && (
+        <Suspense fallback={null}>
+          <PairDeviceModal
+            open={pairOpen}
+            devices={devices}
+            onClose={() => {
+              setPairOpen(false);
+              loadDevices();
+            }}
+            onDeployed={() => loadDevices()}
+          />
+        </Suspense>
+      )}
 
       {activeTicket && (
-        <RemoteDesktop
-          ticket={activeTicket}
-          initialDisplay={initialDisplay}
-          onExit={() => {
-            setActiveTicket(null);
-            setInitialDisplay(0);
-          }}
-        />
+        <Suspense fallback={FullscreenFallback}>
+          <RemoteDesktop
+            ticket={activeTicket}
+            initialDisplay={initialDisplay}
+            onExit={() => {
+              setActiveTicket(null);
+              setInitialDisplay(0);
+            }}
+          />
+        </Suspense>
       )}
 
       {activeVNCTicket && (
-        <RemoteVNC
-          ticket={activeVNCTicket}
-          onChangePort={(port) => handleConnectVNC(activeVNCTicket.device, port)}
-          onExit={() => {
-            setActiveVNCTicket(null);
-          }}
-        />
+        <Suspense fallback={FullscreenFallback}>
+          <RemoteVNC
+            ticket={activeVNCTicket}
+            onChangePort={(port) => handleConnectVNC(activeVNCTicket.device, port)}
+            onExit={() => {
+              setActiveVNCTicket(null);
+            }}
+          />
+        </Suspense>
       )}
 
       {activeRDPTicket && (
-        <NativeRDPModal ticket={activeRDPTicket} onClose={() => setActiveRDPTicket(null)} />
+        <Suspense fallback={null}>
+          <NativeRDPModal ticket={activeRDPTicket} onClose={() => setActiveRDPTicket(null)} />
+        </Suspense>
       )}
 
       {toast && (

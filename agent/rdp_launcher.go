@@ -11,10 +11,58 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
 )
+
+func allowedControlHostAndRoot() (string, string) {
+	ctrlURL := "https://remote.b1uegrey.xyz"
+	if cfg, err := loadConfig(getActiveConfigPath()); err == nil && strings.TrimSpace(cfg.ControlURL) != "" {
+		ctrlURL = strings.TrimSpace(cfg.ControlURL)
+	}
+	u, err := url.Parse(ctrlURL)
+	if err != nil || u.Hostname() == "" {
+		return "remote.b1uegrey.xyz", "b1uegrey.xyz"
+	}
+	host := strings.ToLower(u.Hostname())
+	parts := strings.Split(host, ".")
+	root := host
+	if len(parts) >= 2 {
+		root = parts[len(parts)-2] + "." + parts[len(parts)-1]
+	}
+	return host, root
+}
+
+func validateOpenURLRelay(rawURL, controlHost, rootDomain string) error {
+	if rawURL == "" {
+		return nil
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid relay URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "ws" && scheme != "wss" {
+		return fmt.Errorf("unsupported relay URL scheme: %s", u.Scheme)
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return fmt.Errorf("missing relay URL host")
+	}
+	// Allow configured control host or any subdomain of its root domain (e.g. *.b1uegrey.xyz)
+	if host == controlHost || host == rootDomain || strings.HasSuffix(host, "."+rootDomain) {
+		return nil
+	}
+	// Allow direct domestic ECS IPv4 only when routed under the /_cf_remote path prefix
+	if ip := net.ParseIP(host); ip != nil && ip.To4() != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+		if strings.HasPrefix(u.Path, "/_cf_remote") {
+			return nil
+		}
+	}
+	return fmt.Errorf("untrusted relay URL host %q (allowed: *.%s or direct IPv4 /_cf_remote)", host, rootDomain)
+}
 
 // RunOpenURL handles `remote-agent open-url "cfremote://rdp?..."` triggered by clicking
 // "原生RDP" in the browser, seamlessly starting a local LAN-first or WSS-tunneled RDP session
@@ -40,22 +88,40 @@ func RunOpenURL(rawURI string) error {
 	lanPort, _ := strconv.Atoi(q.Get("lan_port"))
 	remotePort, _ := strconv.Atoi(q.Get("port"))
 	username := strings.TrimSpace(q.Get("user"))
+
+	if strings.ContainsAny(username, "\r\n\x00") {
+		return fmt.Errorf("invalid username: control characters are not allowed")
+	}
+
+	controlHost, rootDomain := allowedControlHostAndRoot()
+	for name, val := range map[string]string{
+		"ws":            wsURL,
+		"direct_ws":     directWSURL,
+		"p2p_ws":        p2pWS,
+		"p2p_direct_ws": p2pDirectWS,
+	} {
+		if err := validateOpenURLRelay(val, controlHost, rootDomain); err != nil {
+			return fmt.Errorf("rejected %s parameter: %w", name, err)
+		}
+	}
+
 	var lanIPs []string
 	if raw := strings.TrimSpace(q.Get("lan_ips")); raw != "" {
-		for _, ip := range strings.Split(raw, ",") {
-			if s := strings.TrimSpace(ip); s != "" {
-				lanIPs = append(lanIPs, s)
+		for _, ipStr := range strings.Split(raw, ",") {
+			s := strings.TrimSpace(ipStr)
+			if ip := net.ParseIP(s); ip != nil && ip.IsPrivate() {
+				lanIPs = append(lanIPs, ip.String())
 			}
 		}
 	}
 
 	if action == "vnc" {
-		if remotePort <= 0 {
+		if remotePort <= 0 || remotePort > 65535 {
 			remotePort = 5900
 		}
 		return launchNativeTunnel("vnc", directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken, deviceID, lanIPs, lanPort, remotePort, username)
 	}
-	if remotePort <= 0 {
+	if remotePort <= 0 || remotePort > 65535 {
 		remotePort = 3389
 	}
 	return launchNativeTunnel("rdp", directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken, deviceID, lanIPs, lanPort, remotePort, username)
@@ -125,13 +191,21 @@ func bridgeDirectWSS(clientConn net.Conn, directWSURL, fallbackWSURL string) {
 	log.Printf("[open-url] %s connected", routeLabel)
 	defer wsConn.Close()
 
+	var wsWriteMu sync.Mutex
+	stopKeepalive := attachWSKeepalive(wsConn, &wsWriteMu)
+	defer stopKeepalive()
+
 	done := make(chan struct{}, 2)
 	go func() {
 		buf := make([]byte, 32768)
 		for {
 			n, rErr := clientConn.Read(buf)
 			if n > 0 {
-				if wErr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n]); wErr != nil {
+				wsWriteMu.Lock()
+				_ = wsConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+				wErr := wsConn.WriteMessage(websocket.BinaryMessage, buf[:n])
+				wsWriteMu.Unlock()
+				if wErr != nil {
 					break
 				}
 			}
@@ -147,7 +221,9 @@ func bridgeDirectWSS(clientConn net.Conn, directWSURL, fallbackWSURL string) {
 			if rErr != nil {
 				break
 			}
+			_ = wsConn.SetReadDeadline(time.Now().Add(90 * time.Second))
 			if mt == websocket.BinaryMessage || mt == websocket.TextMessage {
+				_ = clientConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 				if _, wErr := clientConn.Write(data); wErr != nil {
 					break
 				}
@@ -178,6 +254,12 @@ func launchOSRemoteClient(proto, host string, port int, username string, waitFor
 	if runtime.GOOS == "windows" {
 		tmpDir := os.TempDir()
 		rdpFile := filepath.Join(tmpDir, fmt.Sprintf("cfremote_%d.rdp", time.Now().UnixNano()))
+		cleanUser := strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' || r == 0 {
+				return -1
+			}
+			return r
+		}, username)
 		var lines []string
 		lines = append(lines,
 			"full address:s:"+target,
@@ -189,8 +271,8 @@ func launchOSRemoteClient(proto, host string, port int, username string, waitFor
 			"redirectclipboard:i:1",
 			"authentication level:i:2",
 		)
-		if username != "" {
-			lines = append(lines, "username:s:"+username)
+		if cleanUser != "" {
+			lines = append(lines, "username:s:"+cleanUser)
 		}
 		if err := os.WriteFile(rdpFile, []byte(strings.Join(lines, "\r\n")+"\r\n"), 0o600); err != nil {
 			// Fallback to direct /v: argument

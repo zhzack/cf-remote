@@ -1,13 +1,39 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net"
+	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
+	"time"
 )
+
+const (
+	pfMinPort            = 1024
+	pfMaxPort            = 65535
+	pfMaxConnsPerRule    = 256
+	pfDefaultStateFile   = "/opt/remote-relay/port_forwards.json"
+)
+
+var pfReservedPorts = map[int]bool{
+	3478:  true,
+	7000:  true,
+	8001:  true,
+	8790:  true,
+	17500: true,
+}
+
+func isAllowedRemotePort(port int) bool {
+	if port < pfMinPort || port > pfMaxPort {
+		return false
+	}
+	return !pfReservedPorts[port]
+}
 
 type PortForwardRule struct {
 	ID         string `json:"id"`
@@ -36,18 +62,74 @@ type activeForward struct {
 	activeConns int64
 	lastErr     string
 	stopCh      chan struct{}
+	sem         chan struct{}
 }
 
 type PortForwardManager struct {
-	hub      *Hub
-	mu       sync.Mutex
-	forwards map[string]*activeForward // keyed by rule ID
+	hub       *Hub
+	StateFile string
+	mu        sync.Mutex
+	forwards  map[string]*activeForward // keyed by rule ID
 }
 
-func NewPortForwardManager(hub *Hub) *PortForwardManager {
-	return &PortForwardManager{
-		hub:      hub,
-		forwards: make(map[string]*activeForward),
+func NewPortForwardManager(hub *Hub, stateFile string) *PortForwardManager {
+	if stateFile == "" {
+		stateFile = envOrDefault("PORT_FORWARDS_FILE", pfDefaultStateFile)
+	}
+	m := &PortForwardManager{
+		hub:       hub,
+		StateFile: stateFile,
+		forwards:  make(map[string]*activeForward),
+	}
+	m.loadSavedRules()
+	return m
+}
+
+func (m *PortForwardManager) loadSavedRules() {
+	if m.StateFile == "" {
+		return
+	}
+	b, err := os.ReadFile(m.StateFile)
+	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("[FRP] Failed to read saved rules from %s: %v", m.StateFile, err)
+		}
+		return
+	}
+	var rules []PortForwardRule
+	if err := json.Unmarshal(b, &rules); err != nil {
+		log.Printf("[FRP] Failed to parse saved rules from %s: %v", m.StateFile, err)
+		return
+	}
+	if len(rules) > 0 {
+		log.Printf("[FRP] Reloading %d saved port-forward rules from %s", len(rules), m.StateFile)
+		m.mu.Lock()
+		m.applyRulesLocked(rules)
+		m.mu.Unlock()
+	}
+}
+
+func (m *PortForwardManager) persistRulesLocked(rules []PortForwardRule) {
+	if m.StateFile == "" {
+		return
+	}
+	if err := os.MkdirAll(filepath.Dir(m.StateFile), 0o755); err != nil {
+		log.Printf("[FRP] Failed to create state dir for %s: %v", m.StateFile, err)
+		return
+	}
+	data, err := json.MarshalIndent(rules, "", "  ")
+	if err != nil {
+		log.Printf("[FRP] Failed to marshal rules: %v", err)
+		return
+	}
+	tmpPath := m.StateFile + ".tmp"
+	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
+		log.Printf("[FRP] Failed to write temp state file %s: %v", tmpPath, err)
+		return
+	}
+	if err := os.Rename(tmpPath, m.StateFile); err != nil {
+		_ = os.Remove(tmpPath)
+		log.Printf("[FRP] Failed to atomically save %s: %v", m.StateFile, err)
 	}
 }
 
@@ -55,9 +137,15 @@ func (m *PortForwardManager) SyncRules(rules []PortForwardRule) []PortForwardSta
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	m.persistRulesLocked(rules)
+	m.applyRulesLocked(rules)
+	return m.statusLocked()
+}
+
+func (m *PortForwardManager) applyRulesLocked(rules []PortForwardRule) {
 	want := make(map[string]PortForwardRule, len(rules))
 	for _, r := range rules {
-		if !r.Enabled || r.RemotePort <= 0 || r.LocalPort <= 0 || r.DeviceID == "" {
+		if !r.Enabled || r.ID == "" || r.DeviceID == "" || r.LocalPort <= 0 || r.LocalPort > 65535 || r.RemotePort <= 0 {
 			continue
 		}
 		if r.LocalHost == "" {
@@ -75,14 +163,25 @@ func (m *PortForwardManager) SyncRules(rules []PortForwardRule) []PortForwardSta
 		}
 	}
 
-	// Start new listeners
+	// Start new listeners (or recreate failed ones)
 	for id, r := range want {
-		if existing, ok := m.forwards[id]; ok && existing.ln != nil {
-			continue
+		if existing, ok := m.forwards[id]; ok {
+			if existing.ln != nil {
+				continue
+			}
+			// Recreate previously failed listener cleanly
+			m.stopLocked(id)
 		}
 		af := &activeForward{
 			rule:   r,
 			stopCh: make(chan struct{}),
+			sem:    make(chan struct{}, pfMaxConnsPerRule),
+		}
+		if !isAllowedRemotePort(r.RemotePort) {
+			af.lastErr = fmt.Sprintf("remote port %d is reserved or outside allowed range (%d-%d)", r.RemotePort, pfMinPort, pfMaxPort)
+			m.forwards[id] = af
+			log.Printf("[FRP] Rejected rule %s (%s): %s", r.Name, r.DeviceID, af.lastErr)
+			continue
 		}
 		ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", r.RemotePort))
 		if err != nil {
@@ -96,8 +195,6 @@ func (m *PortForwardManager) SyncRules(rules []PortForwardRule) []PortForwardSta
 		log.Printf("[FRP] Listening 0.0.0.0:%d -> device=%s %s:%d (%s)", r.RemotePort, r.DeviceID, r.LocalHost, r.LocalPort, r.Name)
 		go m.serveListener(af)
 	}
-
-	return m.statusLocked()
 }
 
 func (m *PortForwardManager) stopLocked(id string) {
@@ -108,29 +205,96 @@ func (m *PortForwardManager) stopLocked(id string) {
 	close(af.stopCh)
 	if af.ln != nil {
 		_ = af.ln.Close()
+		af.ln = nil
 		log.Printf("[FRP] Stopped listener :%d (%s)", af.rule.RemotePort, af.rule.Name)
 	}
 	delete(m.forwards, id)
 }
 
 func (m *PortForwardManager) serveListener(af *activeForward) {
+	backoff := 2 * time.Second
 	for {
-		conn, err := af.ln.Accept()
-		if err != nil {
+		m.mu.Lock()
+		ln := af.ln
+		m.mu.Unlock()
+
+		if ln != nil {
+			conn, err := ln.Accept()
+			if err == nil {
+				backoff = 2 * time.Second
+				select {
+				case af.sem <- struct{}{}:
+					go m.handleClientConn(af, conn)
+				default:
+					_ = conn.Close()
+				}
+				continue
+			}
+
+			// Check if stopped intentionally
 			select {
 			case <-af.stopCh:
 				return
 			default:
-				return
+			}
+
+			// Unexpected Accept error: close, mark not listening, and attempt self-heal with backoff
+			_ = ln.Close()
+			m.mu.Lock()
+			if af.ln == ln {
+				af.ln = nil
+				af.lastErr = err.Error()
+			}
+			m.mu.Unlock()
+			log.Printf("[FRP] Listener :%d (%s) accept error: %v; will retry bind in %s", af.rule.RemotePort, af.rule.Name, err, backoff)
+		}
+
+		// Wait with backoff before retrying bind
+		select {
+		case <-af.stopCh:
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 30*time.Second {
+			backoff *= 2
+			if backoff > 30*time.Second {
+				backoff = 30 * time.Second
 			}
 		}
-		go m.handleClientConn(af, conn)
+
+		newLn, bindErr := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", af.rule.RemotePort))
+		if bindErr != nil {
+			m.mu.Lock()
+			af.lastErr = bindErr.Error()
+			m.mu.Unlock()
+			log.Printf("[FRP] Rebind :%d (%s) failed: %v", af.rule.RemotePort, af.rule.Name, bindErr)
+			continue
+		}
+
+		m.mu.Lock()
+		select {
+		case <-af.stopCh:
+			m.mu.Unlock()
+			_ = newLn.Close()
+			return
+		default:
+			if cur := m.forwards[af.rule.ID]; cur != af {
+				m.mu.Unlock()
+				_ = newLn.Close()
+				return
+			}
+			af.ln = newLn
+			af.lastErr = ""
+			m.mu.Unlock()
+			log.Printf("[FRP] Rebound listener 0.0.0.0:%d (%s)", af.rule.RemotePort, af.rule.Name)
+		}
 	}
 }
 
 func (m *PortForwardManager) handleClientConn(af *activeForward, conn net.Conn) {
 	atomic.AddInt64(&af.activeConns, 1)
 	defer func() {
+		<-af.sem
 		atomic.AddInt64(&af.activeConns, -1)
 		_ = conn.Close()
 	}()

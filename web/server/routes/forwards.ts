@@ -6,7 +6,12 @@ import { getActiveRelayConfig } from '../relayResolver';
 
 export const forwardsRouter = new Hono<{ Bindings: Env; Variables: { user: UserSession; token: string } }>();
 
-async function syncForwardsToActiveRelay(env: Env, origin: string) {
+const RESERVED_ECS_PORTS = new Set([
+  22, 80, 443, 1884, 3000, 3478, 5000, 7000, 8001, 8080, 8300,
+  8443, 8444, 8790, 8883, 9090, 9091, 9092, 9093, 17500, 22222,
+]);
+
+export async function syncForwardsToActiveRelay(env: Env, origin: string) {
   const active = await getActiveRelayConfig(env, origin);
   if (active.isFallbackDO) {
     return { ok: false, statuses: [], error: '当前处于无 ECS 应急模式，暂无法绑定公网端口' };
@@ -50,7 +55,7 @@ forwardsRouter.get('/', requireAuth, async (c) => {
   const origin = new URL(c.req.url).origin;
   const active = await getActiveRelayConfig(c.env, origin);
 
-  const [dbRes, statusRes, frpsRes] = await Promise.all([
+  const [dbRes, statusResult, frpsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT f.*, d.name as device_name, d.slug as device_slug, d.os as device_os
        FROM device_port_forwards f
@@ -61,12 +66,12 @@ forwardsRouter.get('/', requireAuth, async (c) => {
       .bind(user.id)
       .all<DevicePortForwardRow & { device_name?: string; device_slug?: string; device_os?: string }>(),
     active.isFallbackDO
-      ? Promise.resolve({ statuses: [] as any[] })
+      ? Promise.resolve({ reachable: false, statuses: [] as any[] })
       : fetch(`${active.httpUrl}/internal/port-forwards/status`, {
           headers: { 'X-Relay-Secret': active.relaySecret },
         })
-          .then((r) => (r.ok ? r.json() : { statuses: [] }))
-          .catch(() => ({ statuses: [] })),
+          .then(async (r) => (r.ok ? { reachable: true, ...((await r.json()) as any) } : { reachable: false, statuses: [] }))
+          .catch(() => ({ reachable: false, statuses: [] })),
     active.isFallbackDO
       ? Promise.resolve({ enabled: false, embedded: true, bind_port: 0, proxies: [] })
       : fetch(`${active.httpUrl}/internal/frps/status`, {
@@ -77,9 +82,22 @@ forwardsRouter.get('/', requireAuth, async (c) => {
   ]);
 
   const stMap = new Map<string, any>();
-  for (const s of (statusRes as any)?.statuses || []) stMap.set(s.id, s);
+  for (const s of (statusResult as any)?.statuses || []) stMap.set(s.id, s);
 
-  const forwards = (dbRes.results || []).map((r) => {
+  const rows = dbRes.results || [];
+  // Auto-reconcile enabled rules after an ECS restart if ECS is reachable but reports enabled rules as not listening
+  if (!active.isFallbackDO && (statusResult as any)?.reachable) {
+    const needsSync = rows.some((r) => r.enabled === 1 && !stMap.get(r.id)?.listening);
+    if (needsSync) {
+      const reconciled = await syncForwardsToActiveRelay(c.env, origin);
+      if (reconciled.ok && Array.isArray(reconciled.statuses)) {
+        stMap.clear();
+        for (const s of reconciled.statuses) stMap.set(s.id, s);
+      }
+    }
+  }
+
+  const forwards = rows.map((r) => {
     const live = stMap.get(r.id);
     return {
       ...r,
@@ -109,8 +127,26 @@ forwardsRouter.post('/', requireAuth, async (c) => {
   if (!body || !body.device_id || !body.local_port || !body.remote_port) {
     return c.json({ error: '请填写目标设备、本地端口与公网暴露端口' }, 400);
   }
-  const localPort = Math.min(65535, Math.max(1, parseInt(String(body.local_port), 10) || 0));
-  const remotePort = Math.min(65535, Math.max(1024, parseInt(String(body.remote_port), 10) || 0));
+
+  const deviceId = String(body.device_id).trim();
+  const ownedDevice = await c.env.DB.prepare('SELECT id FROM devices WHERE id = ? AND user_id = ?')
+    .bind(deviceId, user.id)
+    .first();
+  if (!ownedDevice) {
+    return c.json({ error: '目标设备不存在或无权操作' }, 404);
+  }
+
+  const rawLocal = parseInt(String(body.local_port), 10);
+  const rawRemote = parseInt(String(body.remote_port), 10);
+  if (!Number.isFinite(rawLocal) || !Number.isFinite(rawRemote) || rawLocal <= 0 || rawRemote <= 0) {
+    return c.json({ error: '端口号必须为有效正整数' }, 400);
+  }
+  const localPort = Math.min(65535, Math.max(1, rawLocal));
+  const remotePort = Math.min(65535, Math.max(1024, rawRemote));
+  if (RESERVED_ECS_PORTS.has(remotePort)) {
+    return c.json({ error: `公网端口 ${remotePort} 为 ECS 保留端口，请更换其他端口` }, 400);
+  }
+
   const localHost = String(body.local_host || '127.0.0.1').trim() || '127.0.0.1';
   const name = String(body.name || `端口 ${remotePort}→${localPort}`).trim();
   const remark = String(body.remark || '').trim();
@@ -124,13 +160,20 @@ forwardsRouter.post('/', requireAuth, async (c) => {
 
   const id = 'pf_' + randomHex(6);
   const now = Date.now();
-  await c.env.DB.prepare(
-    `INSERT INTO device_port_forwards
-      (id, user_id, device_id, name, local_host, local_port, remote_port, enabled, remark, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
-  )
-    .bind(id, user.id, String(body.device_id), name, localHost, localPort, remotePort, remark, now, now)
-    .run();
+  try {
+    await c.env.DB.prepare(
+      `INSERT INTO device_port_forwards
+        (id, user_id, device_id, name, local_host, local_port, remote_port, enabled, remark, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`
+    )
+      .bind(id, user.id, deviceId, name, localHost, localPort, remotePort, remark, now, now)
+      .run();
+  } catch (e: any) {
+    if (String(e?.message || '').includes('UNIQUE')) {
+      return c.json({ error: `公网端口 ${remotePort} 已被其他穿透规则占用` }, 409);
+    }
+    throw e;
+  }
 
   const sync = await syncForwardsToActiveRelay(c.env, new URL(c.req.url).origin);
   return c.json({ id, ok: true, sync });
@@ -148,16 +191,33 @@ forwardsRouter.patch('/:id', requireAuth, async (c) => {
   const enabled = body.enabled !== undefined ? (body.enabled ? 1 : 0) : row.enabled;
   const name = body.name !== undefined ? String(body.name).trim() || row.name : row.name;
   const localHost = body.local_host !== undefined ? String(body.local_host).trim() || '127.0.0.1' : row.local_host;
-  const localPort = body.local_port !== undefined ? parseInt(String(body.local_port), 10) || row.local_port : row.local_port;
-  const remotePort = body.remote_port !== undefined ? parseInt(String(body.remote_port), 10) || row.remote_port : row.remote_port;
+  const localPort =
+    body.local_port !== undefined
+      ? Math.min(65535, Math.max(1, parseInt(String(body.local_port), 10) || row.local_port))
+      : row.local_port;
+  const remotePort =
+    body.remote_port !== undefined
+      ? Math.min(65535, Math.max(1024, parseInt(String(body.remote_port), 10) || row.remote_port))
+      : row.remote_port;
 
-  await c.env.DB.prepare(
-    `UPDATE device_port_forwards
-     SET name = ?, local_host = ?, local_port = ?, remote_port = ?, enabled = ?, updated_at = ?
-     WHERE id = ? AND user_id = ?`
-  )
-    .bind(name, localHost, localPort, remotePort, enabled, Date.now(), id, user.id)
-    .run();
+  if (RESERVED_ECS_PORTS.has(remotePort)) {
+    return c.json({ error: `公网端口 ${remotePort} 为 ECS 保留端口，请更换其他端口` }, 400);
+  }
+
+  try {
+    await c.env.DB.prepare(
+      `UPDATE device_port_forwards
+       SET name = ?, local_host = ?, local_port = ?, remote_port = ?, enabled = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`
+    )
+      .bind(name, localHost, localPort, remotePort, enabled, Date.now(), id, user.id)
+      .run();
+  } catch (e: any) {
+    if (String(e?.message || '').includes('UNIQUE')) {
+      return c.json({ error: `公网端口 ${remotePort} 已被其他穿透规则占用` }, 409);
+    }
+    throw e;
+  }
 
   const sync = await syncForwardsToActiveRelay(c.env, new URL(c.req.url).origin);
   return c.json({ ok: true, sync });

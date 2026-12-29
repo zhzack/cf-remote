@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"sync"
+	"syscall"
 
 	"github.com/creack/pty"
 )
@@ -40,6 +41,9 @@ func StartPTY(cols, rows int, shell string) (*PTYSession, error) {
 		shell = "/bin/sh"
 	}
 
+	// Note: pty.StartWithSize sets SysProcAttr{Setsid: true, Setctty: true}, which places the shell
+	// in its own new session and process group (pgid == pid). Combining Setpgid: true with Setsid: true
+	// fails with EPERM on Linux/Darwin, so we rely on Setsid and kill the -pid process group on Close().
 	cmd := exec.Command(shell, "-l")
 	cmd.Env = append(os.Environ(), "TERM=xterm-256color")
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{
@@ -94,6 +98,11 @@ func (p *PTYSession) Close() error {
 	}
 	p.closed = true
 	if p.cmd != nil && p.cmd.Process != nil {
+		pid := p.cmd.Process.Pid
+		if pid > 0 {
+			_ = syscall.Kill(-pid, syscall.SIGHUP)
+			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		}
 		_ = p.cmd.Process.Kill()
 	}
 	err := p.ptmx.Close()

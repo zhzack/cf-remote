@@ -21,6 +21,32 @@ function compareSemverTag(a: string, b: string): number {
   return 0;
 }
 
+let cachedLatestTag = '';
+let cachedLatestRepo = '';
+let cachedLatestAt = 0;
+const LATEST_TAG_CACHE_TTL_MS = 60_000;
+
+async function resolveLatestTag(repo: string): Promise<string> {
+  if (cachedLatestTag && cachedLatestRepo === repo && Date.now() - cachedLatestAt < LATEST_TAG_CACHE_TTL_MS) {
+    return cachedLatestTag;
+  }
+  try {
+    const latestProbe = await fetch(`https://github.com/${repo}/releases/latest`, {
+      headers: { 'User-Agent': 'cf-remote-worker/0.4' },
+      redirect: 'manual',
+    });
+    const loc = latestProbe.headers.get('location') || '';
+    const m = loc.match(/\/releases\/tag\/([^/?#]+)/);
+    if (m && m[1]) {
+      cachedLatestTag = m[1];
+      cachedLatestRepo = repo;
+      cachedLatestAt = Date.now();
+      return cachedLatestTag;
+    }
+  } catch {}
+  return cachedLatestRepo === repo ? cachedLatestTag : '';
+}
+
 // Dual-source binary download: try active domestic ECS cache first, fallback to GitHub Releases with CF Edge Cache
 const FFMPEG_STATIC_MAP: Record<string, string> = {
   'ffmpeg-windows-amd64.gz': 'ffmpeg-win32-x64.gz',
@@ -82,19 +108,8 @@ installRouter.get('/dl/:asset', async (c) => {
   const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
   const wantTag = safeParam(c.req.query('tag'), 40);
 
-  // Resolve latest GitHub release tag quickly (to avoid serving a stale ECS cache!)
-  let latestTag = wantTag;
-  if (!latestTag) {
-    try {
-      const latestProbe = await fetch(`https://github.com/${repo}/releases/latest`, {
-        headers: { 'User-Agent': 'cf-remote-worker/0.4' },
-        redirect: 'manual',
-      });
-      const loc = latestProbe.headers.get('location') || '';
-      const m = loc.match(/\/releases\/tag\/([^/?#]+)/);
-      if (m && m[1]) latestTag = m[1];
-    } catch {}
-  }
+  // Resolve latest GitHub release tag (60s in-memory cache) to avoid serving a stale ECS cache
+  const latestTag = wantTag || (await resolveLatestTag(repo));
 
   // 1. Prefer domestic direct ECS cache (~5 MB/s inside China, bypassing slow overseas cloudflared!)
   if (!relay.isFallbackDO && relay.httpUrl.startsWith('http')) {
@@ -136,8 +151,10 @@ installRouter.get('/dl/:asset', async (c) => {
 });
 
 // One-line Linux / macOS auto-installer script
-installRouter.get('/install.sh', (c) => {
+installRouter.get('/install.sh', async (c) => {
   const origin = new URL(c.req.url).origin;
+  const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
+  const latestTag = safeParam(await resolveLatestTag(repo), 40) || 'latest';
   const code = safeParam(c.req.query('code'), 16);
   const name = safeParam(c.req.query('name'), 48);
   const slug = safeParam(c.req.query('slug'), 32);
@@ -145,11 +162,13 @@ installRouter.get('/install.sh', (c) => {
 
   const nameFlag = name ? `-name "${name}"` : '';
   const slugFlag = slug ? `-slug "${slug}"` : '';
+  const tagQuery = latestTag !== 'latest' ? `?tag=${encodeURIComponent(latestTag)}` : '';
 
   const script = `#!/usr/bin/env bash
 set -euo pipefail
 
 CONTROL_URL="${origin}"
+RELEASE_TAG="${latestTag}"
 PAIR_CODE="${code}"
 AS_SERVICE="${asService ? '1' : '0'}"
 
@@ -177,11 +196,34 @@ fi
 mkdir -p "$BIN_DIR"
 BIN_PATH="\${BIN_DIR}/remote-agent"
 
-echo "[cf-remote] Downloading \${ASSET} from \${CONTROL_URL}/dl/\${ASSET} ..."
+echo "[cf-remote] Downloading \${ASSET} from \${CONTROL_URL}/dl/\${ASSET}${tagQuery} ..."
 TMP_FILE="\${BIN_PATH}.tmp"
-curl -fSL "\${CONTROL_URL}/dl/\${ASSET}" -o "$TMP_FILE"
+CHECKSUMS_FILE="\${BIN_PATH}.checksums.tmp"
+trap 'rm -f "$TMP_FILE" "$CHECKSUMS_FILE"' EXIT
+curl -fSL "\${CONTROL_URL}/dl/\${ASSET}${tagQuery}" -o "$TMP_FILE"
+
+if command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; then
+  if curl -fsSL "\${CONTROL_URL}/dl-gh/\${RELEASE_TAG}/checksums.txt" -o "$CHECKSUMS_FILE" || curl -fsSL "\${CONTROL_URL}/dl/checksums.txt" -o "$CHECKSUMS_FILE"; then
+    EXPECTED_SHA="$(awk -v f="\${ASSET}" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "$CHECKSUMS_FILE")"
+    if [ -n "$EXPECTED_SHA" ]; then
+      if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL_SHA="$(sha256sum "$TMP_FILE" | awk '{print tolower($1)}')"
+      else
+        ACTUAL_SHA="$(shasum -a 256 "$TMP_FILE" | awk '{print tolower($1)}')"
+      fi
+      if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+        echo "[ERROR] SHA-256 mismatch for \${ASSET}! expected=\${EXPECTED_SHA} actual=\${ACTUAL_SHA}" >&2
+        exit 1
+      fi
+      echo "[cf-remote] SHA-256 verified (\${ACTUAL_SHA})"
+    fi
+  fi
+fi
+rm -f "$CHECKSUMS_FILE"
+
 chmod +x "$TMP_FILE"
 mv "$TMP_FILE" "$BIN_PATH"
+trap - EXIT
 if [ "$OS" = "darwin" ]; then
   if security find-identity -p codesigning "$HOME/Library/Keychains/login.keychain-db" 2>/dev/null | grep -q "CFRemote Local Signer"; then
     codesign --force --sign "CFRemote Local Signer" --identifier xyz.b1uegrey.cf-remote-agent "$BIN_PATH" 2>/dev/null || true
@@ -219,20 +261,19 @@ fi
 });
 
 // One-line Windows PowerShell auto-installer script
-installRouter.get('/install.ps1', (c) => {
+installRouter.get('/install.ps1', async (c) => {
   const origin = new URL(c.req.url).origin;
+  const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
+  const latestTag = safeParam(await resolveLatestTag(repo), 40) || 'latest';
   const code = safeParam(c.req.query('code'), 16);
   const name = safeParam(c.req.query('name'), 48);
   const slug = safeParam(c.req.query('slug'), 32);
   const asService = c.req.query('service') === '1' || c.req.query('autostart') === '1';
-
-  const extraArgs: string[] = [];
-  if (name) extraArgs.push(`"-name"`, `"${name}"`);
-  if (slug) extraArgs.push(`"-slug"`, `"${slug}"`);
-  const extraArr = extraArgs.length ? ', ' + extraArgs.join(', ') : '';
+  const tagQuery = latestTag !== 'latest' ? `?tag=${encodeURIComponent(latestTag)}` : '';
 
   const script = `$ErrorActionPreference = "Stop"
 $ControlUrl = "${origin}"
+$ReleaseTag = "${latestTag}"
 $PairCode = "${code}"
 $AsService = ${asService ? '$true' : '$false'}
 
@@ -240,9 +281,39 @@ $InstallDir = Join-Path $env:LOCALAPPDATA "CFRemote"
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 $BinPath = Join-Path $InstallDir "remote-agent.exe"
 $TmpPath = Join-Path $InstallDir "remote-agent.exe.tmp"
+$AssetName = "remote-agent-windows-amd64.exe"
 
-Write-Host "[cf-remote] Downloading remote-agent-windows-amd64.exe ..." -ForegroundColor Cyan
-Invoke-WebRequest -Uri "$ControlUrl/dl/remote-agent-windows-amd64.exe" -OutFile $TmpPath -UseBasicParsing
+Write-Host "[cf-remote] Downloading $AssetName ..." -ForegroundColor Cyan
+Invoke-WebRequest -Uri "$ControlUrl/dl/$AssetName${tagQuery}" -OutFile $TmpPath -UseBasicParsing
+
+if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) {
+  $ChecksumsText = ""
+  try {
+    $ChecksumsText = (Invoke-WebRequest -Uri "$ControlUrl/dl-gh/$ReleaseTag/checksums.txt" -UseBasicParsing).Content
+  } catch {
+    try {
+      $ChecksumsText = (Invoke-WebRequest -Uri "$ControlUrl/dl/checksums.txt" -UseBasicParsing).Content
+    } catch {}
+  }
+  if ($ChecksumsText) {
+    $ExpectedSha = ""
+    foreach ($Line in ($ChecksumsText -split "\`r?\`n")) {
+      if ($Line -match '^([0-9a-fA-F]{64})\\s+\\*?(.+)$' -and $Matches[2].Trim() -eq $AssetName) {
+        $ExpectedSha = $Matches[1].ToLowerInvariant()
+        break
+      }
+    }
+    if ($ExpectedSha) {
+      $ActualSha = (Get-FileHash -Path $TmpPath -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($ActualSha -ne $ExpectedSha) {
+        Remove-Item -Path $TmpPath -Force -ErrorAction SilentlyContinue
+        throw "SHA-256 mismatch for $AssetName (expected $ExpectedSha, got $ActualSha)"
+      }
+      Write-Host "[cf-remote] SHA-256 verified ($ActualSha)" -ForegroundColor Green
+    }
+  }
+}
+
 Stop-Process -Name "remote-agent" -Force -ErrorAction SilentlyContinue
 Move-Item -Path $TmpPath -Destination $BinPath -Force
 Write-Host "[cf-remote] Installed to $BinPath" -ForegroundColor Green
@@ -257,11 +328,11 @@ if (-not ($UserPath -split ';' | Where-Object { $_ -ieq $InstallDir })) {
 }
 
 # Register cfremote:// URI handler in HKCU so clicking '原生RDP' in Web console opens native mstsc.exe directly
-New-Item -Path "HKCU:\Software\Classes\cfremote" -Force | Out-Null
-Set-ItemProperty -Path "HKCU:\Software\Classes\cfremote" -Name "(Default)" -Value "URL:CF-Remote Native Protocol"
-Set-ItemProperty -Path "HKCU:\Software\Classes\cfremote" -Name "URL Protocol" -Value ""
-New-Item -Path "HKCU:\Software\Classes\cfremote\shell\open\command" -Force | Out-Null
-Set-ItemProperty -Path "HKCU:\Software\Classes\cfremote\shell\open\command" -Name "(Default)" -Value "\`"$BinPath\`" open-url \`"%1\`""
+New-Item -Path "HKCU:\\Software\\Classes\\cfremote" -Force | Out-Null
+Set-ItemProperty -Path "HKCU:\\Software\\Classes\\cfremote" -Name "(Default)" -Value "URL:CF-Remote Native Protocol"
+Set-ItemProperty -Path "HKCU:\\Software\\Classes\\cfremote" -Name "URL Protocol" -Value ""
+New-Item -Path "HKCU:\\Software\\Classes\\cfremote\\shell\\open\\command" -Force | Out-Null
+Set-ItemProperty -Path "HKCU:\\Software\\Classes\\cfremote\\shell\\open\\command" -Name "(Default)" -Value "\`"$BinPath\`" open-url \`"%1\`""
 Write-Host "[cf-remote] Registered cfremote:// native RDP protocol handler" -ForegroundColor Green
 
 if ($PairCode) {
@@ -297,9 +368,10 @@ if ($AsService) {
 });
 
 // One-click new ECS Relay node bootstrapper (stateless migration!)
-installRouter.get('/install-relay.sh', (c) => {
+installRouter.get('/install-relay.sh', async (c) => {
   const origin = new URL(c.req.url).origin;
   const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
+  const latestTag = safeParam(await resolveLatestTag(repo), 40) || 'latest';
   const relaySecret = safeParam(c.req.query('relay_secret'), 96);
   const turnSecret = safeParam(c.req.query('turn_secret'), 96);
   const publicIp = safeParam(c.req.query('public_ip'), 64);
@@ -307,9 +379,13 @@ installRouter.get('/install-relay.sh', (c) => {
   const turnPort = safeParam(c.req.query('turn_port') || '3478', 8);
   const frpPort = safeParam(c.req.query('frp_port') || '7000', 8);
   const frpToken = safeParam(c.req.query('frp_token'), 96);
+  const tagQuery = latestTag !== 'latest' ? `?tag=${encodeURIComponent(latestTag)}` : '';
 
   const script = `#!/usr/bin/env bash
 set -euo pipefail
+
+CONTROL_URL="${origin}"
+RELEASE_TAG="${latestTag}"
 
 ARCH_RAW="$(uname -m)"
 case "$ARCH_RAW" in
@@ -319,12 +395,38 @@ case "$ARCH_RAW" in
 esac
 
 mkdir -p /opt/remote-relay/downloads
-BIN_URL="${origin}/dl/remote-relay-linux-\${ARCH}"
-echo "[cf-remote-relay] Downloading remote-relay-linux-\${ARCH} ..."
+ASSET="remote-relay-linux-\${ARCH}"
+BIN_URL="\${CONTROL_URL}/dl/\${ASSET}${tagQuery}"
+TMP_BIN="/opt/remote-relay/remote-relay.tmp"
+CHECKSUMS_FILE="/opt/remote-relay/checksums.tmp"
+trap 'rm -f "$TMP_BIN" "$CHECKSUMS_FILE"' EXIT
+
+echo "[cf-remote-relay] Downloading \${ASSET} ..."
 systemctl stop remote-relay 2>/dev/null || true
-curl -fSL "$BIN_URL" -o /opt/remote-relay/remote-relay.tmp
-chmod +x /opt/remote-relay/remote-relay.tmp
-mv /opt/remote-relay/remote-relay.tmp /opt/remote-relay/remote-relay
+curl -fSL "$BIN_URL" -o "$TMP_BIN"
+
+if command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; then
+  if curl -fsSL "\${CONTROL_URL}/dl-gh/\${RELEASE_TAG}/checksums.txt" -o "$CHECKSUMS_FILE" || curl -fsSL "\${CONTROL_URL}/dl/checksums.txt" -o "$CHECKSUMS_FILE"; then
+    EXPECTED_SHA="$(awk -v f="\${ASSET}" '$2 == f || $2 == ("*" f) { print tolower($1); exit }' "$CHECKSUMS_FILE")"
+    if [ -n "$EXPECTED_SHA" ]; then
+      if command -v sha256sum >/dev/null 2>&1; then
+        ACTUAL_SHA="$(sha256sum "$TMP_BIN" | awk '{print tolower($1)}')"
+      else
+        ACTUAL_SHA="$(shasum -a 256 "$TMP_BIN" | awk '{print tolower($1)}')"
+      fi
+      if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
+        echo "[ERROR] SHA-256 mismatch for \${ASSET}! expected=\${EXPECTED_SHA} actual=\${ACTUAL_SHA}" >&2
+        exit 1
+      fi
+      echo "[cf-remote-relay] SHA-256 verified (\${ACTUAL_SHA})"
+    fi
+  fi
+fi
+rm -f "$CHECKSUMS_FILE"
+
+chmod +x "$TMP_BIN"
+mv "$TMP_BIN" /opt/remote-relay/remote-relay
+trap - EXIT
 
 DETECTED_IP="${publicIp}"
 if [ -z "$DETECTED_IP" ]; then

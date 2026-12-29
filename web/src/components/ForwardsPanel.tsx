@@ -150,10 +150,13 @@ export const ForwardsPanel: React.FC<Props> = ({ devices, onToast }) => {
 
   const handleToggle = async (item: PortForwardItem) => {
     try {
-      await fetchApi(`/api/forwards/${item.id}`, {
+      const res = await fetchApi<{ ok?: boolean; sync?: { ok: boolean; error?: string } }>(`/api/forwards/${item.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ enabled: !item.enabled }),
       });
+      if (res?.sync && !res.sync.ok) {
+        onToast(`状态已更新，但同步 ECS 提醒：${res.sync.error || '同步失败'}`);
+      }
       await loadForwards();
     } catch (e: any) {
       onToast(e.message || '切换失败');
@@ -163,8 +166,14 @@ export const ForwardsPanel: React.FC<Props> = ({ devices, onToast }) => {
   const handleDelete = async (item: PortForwardItem) => {
     if (!window.confirm(`确定删除端口映射「${item.name}」(:${item.remote_port}) 吗？`)) return;
     try {
-      await fetchApi(`/api/forwards/${item.id}`, { method: 'DELETE' });
-      onToast('已删除映射规则');
+      const res = await fetchApi<{ ok?: boolean; sync?: { ok: boolean; error?: string } }>(`/api/forwards/${item.id}`, {
+        method: 'DELETE',
+      });
+      if (res?.sync && !res.sync.ok) {
+        onToast(`已删除映射规则，但同步 ECS 提醒：${res.sync.error || '同步失败'}`);
+      } else {
+        onToast('已删除映射规则');
+      }
       await loadForwards();
     } catch (e: any) {
       onToast(e.message || '删除失败');

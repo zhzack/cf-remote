@@ -1,19 +1,21 @@
-import { Hono } from 'hono';
+import { Hono, Context } from 'hono';
 import { setCookie, deleteCookie } from 'hono/cookie';
 import { Env, UserSession } from '../types';
-import { createSessionToken, requireAuth, DEFAULT_JWT_SECRET } from '../auth';
+import { createSessionToken, requireAuth, resolveJwtSecret } from '../auth';
 
 export const authRouter = new Hono<{ Bindings: Env; Variables: { user: UserSession; token: string } }>();
 
-authRouter.get('/status', (c) => {
-  const host = c.req.header('host') || '';
-  const isLocal =
-    !c.req.header('cf-ray') ||
-    host.includes('localhost') ||
-    host.includes('127.0.0.1');
+function isLocalLoginEnabled(c: Context<any, any, any>): boolean {
+  const env = c.env as Env;
+  if (Boolean(c.req.header('cf-ray'))) return false;
+  if (env.DEV_LOCAL_LOGIN !== 'true') return false;
+  const host = (c.req.header('host') || '').split(':')[0].toLowerCase();
+  return host === 'localhost' || host === '127.0.0.1';
+}
 
+authRouter.get('/status', (c) => {
   return c.json({
-    isLocal,
+    isLocal: isLocalLoginEnabled(c),
     ssoAuthUrl: c.env.AUTH_URL || 'https://auth.b1uegrey.xyz',
   });
 });
@@ -33,15 +35,13 @@ authRouter.post('/logout', (c) => {
 });
 
 authRouter.post('/login', async (c) => {
-  const host = c.req.header('host') || '';
-  const isLocal =
-    !c.req.header('cf-ray') ||
-    c.req.header('cf-connecting-ip') === '127.0.0.1' ||
-    host.includes('localhost') ||
-    host.includes('127.0.0.1');
+  const jwtSecret = resolveJwtSecret(c);
+  if (!jwtSecret) {
+    return c.json({ error: '服务端未配置 JWT_SECRET' }, 500);
+  }
 
-  if (!isLocal) {
-    return c.json({ error: '请前往统一认证中心登录: https://auth.b1uegrey.xyz' }, 400);
+  if (!isLocalLoginEnabled(c)) {
+    return c.json({ error: '请前往统一认证中心登录: https://auth.b1uegrey.xyz' }, 403);
   }
 
   const body = await c.req.json().catch(() => ({ username: 'admin', nickname: '本地管理员' }));
@@ -55,7 +55,7 @@ authRouter.post('/login', async (c) => {
     allowedApps: ['*'],
   };
 
-  const token = await createSessionToken(sessionUser, c.env.JWT_SECRET || DEFAULT_JWT_SECRET);
+  const token = await createSessionToken(sessionUser, jwtSecret);
   setCookie(c, 'auth_token', token, {
     httpOnly: true,
     secure: false,

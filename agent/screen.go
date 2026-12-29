@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/pion/webrtc/v4"
@@ -24,18 +25,50 @@ import (
 )
 
 const (
-	videoChunkSize = 14000
-	maxBufferedAmt = 2 * 1024 * 1024 // 2 MB buffer for smooth 60 FPS gigabit LAN streaming
+	videoChunkSize  = 14000
+	maxBufferedAmt  = 2 * 1024 * 1024 // 2 MB buffer for smooth 60 FPS gigabit LAN streaming
+	maxStderrBytes  = 8 * 1024        // 8 KB cap for ffmpeg stderr
+	maxH264AccBytes = 4 * 1024 * 1024 // 4 MB cap for Annex-B parser accumulator
 )
 
+type cappedBuffer struct {
+	mu  sync.Mutex
+	max int
+	buf bytes.Buffer
+}
+
+func (cb *cappedBuffer) Write(p []byte) (int, error) {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	if cb.max > 0 {
+		rem := cb.max - cb.buf.Len()
+		if rem > 0 {
+			if len(p) > rem {
+				_, _ = cb.buf.Write(p[:rem])
+			} else {
+				_, _ = cb.buf.Write(p)
+			}
+		}
+	}
+	return len(p), nil
+}
+
+func (cb *cappedBuffer) String() string {
+	cb.mu.Lock()
+	defer cb.mu.Unlock()
+	return cb.buf.String()
+}
+
 type VideoStreamer struct {
+	lifecycleMu  sync.Mutex
 	mu           sync.Mutex
 	cfg          VideoConfig
 	cancel       context.CancelFunc
+	doneCh       chan struct{}
 	videoTrack   *webrtc.TrackLocalStaticSample
 	videoDC      *webrtc.DataChannel
 	sendCtrlJSON func(v interface{})
-	frameID      uint32
+	frameID      atomic.Uint32
 }
 
 func NewVideoStreamer(track *webrtc.TrackLocalStaticSample, sendCtrl func(v interface{})) *VideoStreamer {
@@ -83,30 +116,58 @@ func (vs *VideoStreamer) Start() {
 }
 
 func (vs *VideoStreamer) Stop() {
+	vs.lifecycleMu.Lock()
+	defer vs.lifecycleMu.Unlock()
+
 	vs.mu.Lock()
-	if vs.cancel != nil {
-		vs.cancel()
-		vs.cancel = nil
-	}
+	cancel := vs.cancel
+	done := vs.doneCh
+	vs.cancel = nil
+	vs.doneCh = nil
 	vs.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
 }
 
 func (vs *VideoStreamer) Restart() {
+	vs.lifecycleMu.Lock()
+	defer vs.lifecycleMu.Unlock()
+
 	vs.mu.Lock()
-	if vs.cancel != nil {
-		vs.cancel()
-		vs.cancel = nil
+	prevCancel := vs.cancel
+	prevDone := vs.doneCh
+	vs.cancel = nil
+	vs.doneCh = nil
+	vs.mu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
 	}
+	if prevDone != nil {
+		<-prevDone
+	}
+
+	vs.mu.Lock()
 	cfg := vs.cfg
 	if !cfg.Enabled {
 		vs.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
 	vs.cancel = cancel
+	vs.doneCh = done
 	vs.mu.Unlock()
 
-	go vs.run(ctx, cfg)
+	go func() {
+		defer close(done)
+		vs.run(ctx, cfg)
+	}()
 }
 
 func (vs *VideoStreamer) run(ctx context.Context, cfg VideoConfig) {
@@ -121,7 +182,7 @@ func (vs *VideoStreamer) run(ctx context.Context, cfg VideoConfig) {
 	sc := screens[cfg.Display]
 
 	// On macOS, ffmpeg avfoundation probes audio/camera devices and triggers Microphone/Camera TCC popups.
-	// Use ffmpeg H.264 on Windows (gdigrab) and Linux (x11grab); on macOS use native screencapture JPEG (only uses Screen Recording).
+	// Use ffmpeg H.264 on Windows (gdigrab/ddagrab) and Linux (x11grab); on macOS use native screencapture JPEG (only uses Screen Recording).
 	useH264 := runtime.GOOS != "darwin" && (cfg.Mode == "h264" || cfg.Mode == "auto") && HasFFmpeg() && vs.videoTrack != nil
 	if useH264 {
 		log.Printf("[Video] Starting H.264 ffmpeg stream display=%d (%dx%d) fps=%d scale=%.2f",
@@ -223,8 +284,8 @@ func (vs *VideoStreamer) runNativeJPEG(ctx context.Context, sc ScreenDesc, cfg V
 
 			data := buf.Bytes()
 			b := target.Bounds()
-			vs.frameID++
-			sendFragmentedFrame(dc, vs.frameID, uint16(b.Dx()), uint16(b.Dy()), 1, data)
+			fid := vs.frameID.Add(1)
+			sendFragmentedFrame(dc, fid, uint16(b.Dx()), uint16(b.Dy()), 1, data)
 		}
 	}
 }
@@ -322,13 +383,15 @@ func detectWindowsFFmpegCaps(ffmpegBin string) (bool, string) {
 			return
 		}
 		// 1. Probe DXGI Desktop Duplication (ddagrab): 5x faster than GDI BitBlt on 4K displays
-		fCmd := exec.Command(ffmpegBin, "-hide_banner", "-init_hw_device", "d3d11va",
+		ddaCtx, ddaCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		fCmd := exec.CommandContext(ddaCtx, ffmpegBin, "-hide_banner", "-loglevel", "error", "-init_hw_device", "d3d11va",
 			"-filter_complex", "ddagrab=output_idx=0:framerate=30:draw_mouse=0,hwdownload,format=bgra",
 			"-frames:v", "1", "-f", "null", "-")
 		setHiddenProcAttr(fCmd)
 		if fCmd.Run() == nil {
 			winCaps.ddagrab = true
 		}
+		ddaCancel()
 
 		// 2. Probe GPU hardware H.264 encoders (NVENC -> AMD AMF -> Intel QSV -> CPU libx264)
 		for _, enc := range []struct {
@@ -340,13 +403,16 @@ func detectWindowsFFmpegCaps(ffmpegBin string) (bool, string) {
 			{"h264_qsv", []string{"-preset", "veryfast"}},
 		} {
 			probeArgs := append([]string{
-				"-hide_banner", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
+				"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
 				"-frames:v", "1", "-pix_fmt", "yuv420p", "-c:v", enc.name,
 			}, enc.args...)
 			probeArgs = append(probeArgs, "-f", "h264", "-")
-			pCmd := exec.Command(ffmpegBin, probeArgs...)
+			pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			pCmd := exec.CommandContext(pCtx, ffmpegBin, probeArgs...)
 			setHiddenProcAttr(pCmd)
-			if out, err := pCmd.Output(); err == nil && len(out) > 32 {
+			out, err := pCmd.Output()
+			pCancel()
+			if err == nil && len(out) > 32 {
 				winCaps.encoder = enc.name
 				break
 			}
@@ -395,7 +461,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		outH = sc.Height &^ 1
 	}
 
-	var args []string
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostats"}
 	fpsStr := strconv.Itoa(cfg.FPS)
 	encoderName := "libx264"
 	engineLabel := "h264"
@@ -405,15 +471,15 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		useDDA, hwEnc := detectWindowsFFmpegCaps(ffmpegBin)
 		encoderName = hwEnc
 		if useDDA {
-			args = []string{
+			args = append(args,
 				"-init_hw_device", "d3d11va",
 				"-filter_complex", fmt.Sprintf(
 					"ddagrab=output_idx=%d:framerate=%s:draw_mouse=0,hwdownload,format=bgra,scale=%d:%d:flags=fast_bilinear,format=yuv420p",
 					cfg.Display, fpsStr, outW, outH,
 				),
-			}
+			)
 		} else {
-			args = []string{
+			args = append(args,
 				"-f", "gdigrab",
 				"-framerate", fpsStr,
 				"-draw_mouse", "0",
@@ -422,20 +488,20 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 				"-i", "desktop",
 				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
-			}
+			)
 		}
 	default: // linux
 		displayEnv := os.Getenv("DISPLAY")
 		if displayEnv == "" {
 			displayEnv = ":0.0"
 		}
-		args = []string{
+		args = append(args,
 			"-f", "x11grab",
 			"-framerate", fpsStr,
 			"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 			"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
 			"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
-		}
+		)
 	}
 
 	bitrate := computeH264Bitrate(cfg.Quality, cfg.FPS)
@@ -514,8 +580,8 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 	if err != nil {
 		return err
 	}
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = &stderrBuf
+	stderrBuf := &cappedBuffer{max: maxStderrBytes}
+	cmd.Stderr = stderrBuf
 
 	if err := cmd.Start(); err != nil {
 		return err
@@ -552,6 +618,13 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		n, readErr := stdout.Read(buf)
 		if n > 0 {
 			acc = append(acc, buf[:n]...)
+			if len(acc) > maxH264AccBytes {
+				// Prevent unbounded memory growth if no valid start code arrives
+				acc = acc[:0]
+				frameBuf.Reset()
+				gotIDR = false
+				continue
+			}
 			consumed := 0
 			for {
 				start := findStartCode(acc, consumed)

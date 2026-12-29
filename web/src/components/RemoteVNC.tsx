@@ -12,11 +12,14 @@ import {
   Send,
   X,
   Monitor,
+  Zap,
+  Wifi,
 } from 'lucide-react';
 // @ts-ignore - @novnc/novnc v1.7+ exports ./core/rfb.js as default root entry
 import RFB from '@novnc/novnc';
 import { VNCTicketResponse } from '../types';
 import { fetchApi } from '../api';
+import { connectVNCOverRTC, VNCRtcChannelAdapter, VNCRtcRoute } from '../lib/vncRtcAdapter';
 
 interface Props {
   ticket: VNCTicketResponse;
@@ -30,13 +33,14 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   const rfbRef = useRef<any>(null);
 
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting');
-  const [statusMsg, setStatusMsg] = useState('正在通过 WSS 隧道连接系统原生 VNC...');
+  const [statusMsg, setStatusMsg] = useState('正在建立系统原生 VNC 通道...');
+  const [route, setRoute] = useState<'connecting' | VNCRtcRoute | 'wss'>('connecting');
   const [desktopName, setDesktopName] = useState(ticket.device.name);
 
   // Cloud D1 encrypted credentials (AES-256-GCM synced across all user devices)
   const [needCreds, setNeedCreds] = useState(false);
   const [needUsername, setNeedUsername] = useState(ticket.device.os === 'darwin');
-  const [username, setUsername] = useState(ticket.device.os === 'darwin' ? 'greyblue' : '');
+  const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [saveToCloud, setSaveToCloud] = useState(true);
   const autoCredsTriedRef = useRef(false);
@@ -90,9 +94,20 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
+  // Keep fullscreen state synced when exiting via Esc
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
   useEffect(() => {
     if (!screenRef.current) return;
+    let cancelled = false;
+    const abortCtrl = new AbortController();
+
     setStatus('connecting');
+    setRoute('connecting');
     setStatusMsg(`正在连接 ${ticket.device.name} 系统原生 VNC (:${ticket.port})...`);
     setNeedCreds(false);
     autoCredsTriedRef.current = false;
@@ -101,6 +116,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       `/api/devices/${ticket.device.id}/credentials`
     )
       .then((res) => {
+        if (cancelled) return null;
         if (res?.vnc?.username) setUsername(res.vnc.username);
         if (res?.vnc?.password) setPassword(res.vnc.password);
         return res?.vnc || null;
@@ -108,73 +124,127 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       .catch(() => null);
 
     let rfb: any = null;
-    try {
-      rfb = new RFB(screenRef.current, ticket.ws_url, {
-        wsProtocols: [],
-      });
-      rfb.scaleViewport = displayFit !== 'actual';
-      rfb.resizeSession = false;
-      rfb.viewOnly = false;
-      rfb.qualityLevel = qualityLevel;
-      rfb.compressionLevel = compressionLevel;
-      rfb.showDotCursor = false;
-      rfbRef.current = rfb;
+    let rtcAdapter: VNCRtcChannelAdapter | null = null;
 
-      rfb.addEventListener('connect', () => {
-        setStatus('connected');
-        setStatusMsg('已连接系统原生 VNC');
-        setNeedCreds(false);
-        rfb.focus();
-      });
-
-      rfb.addEventListener('disconnect', (e: any) => {
-        setStatus('disconnected');
-        if (e?.detail?.clean) {
-          setStatusMsg('原生 VNC 会话已断开');
-        } else {
-          setStatusMsg(
-            `连接中断（请确认目标设备 ${ticket.port} 端口 VNC/屏幕共享已开启，或用户名密码正确）`
-          );
+    const startConnection = async () => {
+      if (ticket.rtc) {
+        setStatusMsg(`正在尝试 WebRTC 直连 ${ticket.device.name} 原生 VNC (:${ticket.port})...`);
+        try {
+          const res = await connectVNCOverRTC({
+            rtc: ticket.rtc,
+            deviceId: ticket.device.id,
+            port: ticket.port,
+            timeoutMs: 3500,
+            signal: abortCtrl.signal,
+            onRouteUpdate: (nextRoute) => {
+              if (!cancelled) setRoute(nextRoute);
+            },
+          });
+          if (cancelled) {
+            res.adapter.close();
+            return;
+          }
+          rtcAdapter = res.adapter;
+          setRoute(res.route);
+        } catch {
+          if (cancelled) return;
+          setRoute('wss');
+          setStatusMsg(`WebRTC 未连通，已自动切换至云端 WSS 隧道连接 (:${ticket.port})...`);
         }
-      });
+      } else {
+        setRoute('wss');
+      }
 
-      rfb.addEventListener('credentialsrequired', async (e: any) => {
-        const types: string[] = e?.detail?.types || [];
-        const asksUser = types.includes('username');
-        setNeedUsername(asksUser);
+      if (cancelled || !screenRef.current) {
+        rtcAdapter?.close();
+        return;
+      }
 
-        // Auto-submit encrypted credentials saved in user's Cloudflare D1 database
-        const saved = await cloudCredsPromise;
-        if (!autoCredsTriedRef.current && saved?.password && (!asksUser || saved?.username)) {
-          autoCredsTriedRef.current = true;
-          setStatusMsg('正在使用云端保存的 VNC 凭据自动登录...');
-          const creds: Record<string, string> = { password: saved.password };
-          if (asksUser && saved.username) creds.username = saved.username;
-          rfb.sendCredentials(creds);
-          return;
-        }
+      try {
+        rfb = rtcAdapter
+          ? new RFB(screenRef.current, rtcAdapter)
+          : new RFB(screenRef.current, ticket.ws_url, {
+              wsProtocols: [],
+            });
+        rfb.scaleViewport = displayFit !== 'actual';
+        rfb.clipViewport = false;
+        rfb.resizeSession = false;
+        rfb.viewOnly = false;
+        rfb.qualityLevel = qualityLevel;
+        rfb.compressionLevel = compressionLevel;
+        rfb.showDotCursor = false;
+        rfbRef.current = rfb;
 
-        setNeedCreds(true);
-        setStatusMsg('系统原生 VNC 需要认证凭据');
-      });
+        rfb.addEventListener('connect', () => {
+          if (cancelled) return;
+          setStatus('connected');
+          setStatusMsg('已连接系统原生 VNC');
+          setNeedCreds(false);
+          rfb.focus();
+        });
 
-      rfb.addEventListener('securityfailure', (e: any) => {
+        rfb.addEventListener('disconnect', (e: any) => {
+          if (cancelled) return;
+          setStatus('disconnected');
+          if (e?.detail?.clean) {
+            setStatusMsg('原生 VNC 会话已断开');
+          } else {
+            setStatusMsg(
+              `连接中断（请确认目标设备 ${ticket.port} 端口 VNC/屏幕共享已开启，或用户名密码正确）`
+            );
+          }
+        });
+
+        rfb.addEventListener('credentialsrequired', async (e: any) => {
+          if (cancelled) return;
+          const types: string[] = e?.detail?.types || [];
+          const asksUser = types.includes('username');
+          setNeedUsername(asksUser);
+
+          // Auto-submit encrypted credentials saved in user's Cloudflare D1 database
+          const saved = await cloudCredsPromise;
+          if (cancelled || rfbRef.current !== rfb) return;
+          if (!autoCredsTriedRef.current && saved?.password && (!asksUser || saved?.username)) {
+            autoCredsTriedRef.current = true;
+            setStatusMsg('正在使用云端保存的 VNC 凭据自动登录...');
+            const creds: Record<string, string> = { password: saved.password };
+            if (asksUser && saved.username) creds.username = saved.username;
+            rfb.sendCredentials(creds);
+            return;
+          }
+
+          setNeedCreds(true);
+          setStatusMsg('系统原生 VNC 需要认证凭据');
+        });
+
+        rfb.addEventListener('securityfailure', (e: any) => {
+          if (cancelled) return;
+          setStatus('error');
+          setNeedCreds(true);
+          setStatusMsg(`认证失败：${e?.detail?.reason || '用户名或密码错误'}`);
+        });
+
+        rfb.addEventListener('desktopname', (e: any) => {
+          if (cancelled) return;
+          if (e?.detail?.name) setDesktopName(e.detail.name);
+        });
+      } catch (err: any) {
+        if (cancelled) return;
         setStatus('error');
-        setNeedCreds(true);
-        setStatusMsg(`认证失败：${e?.detail?.reason || '用户名或密码错误'}`);
-      });
+        setStatusMsg(err?.message || '初始化 noVNC 失败');
+      }
+    };
 
-      rfb.addEventListener('desktopname', (e: any) => {
-        if (e?.detail?.name) setDesktopName(e.detail.name);
-      });
-    } catch (err: any) {
-      setStatus('error');
-      setStatusMsg(err?.message || '初始化 noVNC 失败');
-    }
+    startConnection();
 
     return () => {
+      cancelled = true;
+      abortCtrl.abort();
       try {
         rfb?.disconnect();
+      } catch {}
+      try {
+        rtcAdapter?.close();
       } catch {}
       rfbRef.current = null;
     };
@@ -209,6 +279,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     setDisplayFit(mode);
     if (rfbRef.current) {
       rfbRef.current.scaleViewport = mode !== 'actual';
+      rfbRef.current.clipViewport = false;
     }
   };
 
@@ -221,6 +292,22 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       setIsFullscreen(false);
     }
   };
+
+  const routeBadge = (() => {
+    switch (route) {
+      case 'lan':
+        return { text: '局域网直连', icon: Zap, cls: 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300' };
+      case 'p2p':
+        return { text: 'P2P 直连', icon: Wifi, cls: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300' };
+      case 'turn':
+        return { text: '国内 TURN', icon: Wifi, cls: 'border-sky-500/35 bg-sky-500/15 text-sky-300' };
+      case 'wss':
+        return { text: '云端 WSS', icon: Wifi, cls: 'border-violet-500/35 bg-violet-500/15 text-violet-300' };
+      default:
+        return { text: '探测通道...', icon: Wifi, cls: 'border-amber-500/35 bg-amber-500/15 text-amber-300' };
+    }
+  })();
+  const RouteIcon = routeBadge.icon;
 
   const effectiveHudShown = hudVisible || showSettings || showClipboard || status !== 'connected';
 
@@ -265,6 +352,11 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
           >
             原生 VNC :{ticket.port} ·{' '}
             {status === 'connected' ? '已连接' : status === 'connecting' ? '连接中' : '未连接'}
+          </span>
+
+          <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] ${routeBadge.cls}`}>
+            <RouteIcon className="w-3 h-3" />
+            {routeBadge.text}
           </span>
         </div>
 
@@ -525,7 +617,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="Mac 用户名（如 greyblue）"
+                    placeholder="如 macOS 用户名"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
                   />
                 </div>
@@ -566,11 +658,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
         <div
           ref={screenRef}
           className={`w-full h-full touch-none [&_canvas]:!cursor-default ${
-            displayFit === 'fill'
-              ? '[&_canvas]:!w-full [&_canvas]:!h-full'
-              : displayFit === 'actual'
-              ? 'overflow-auto'
-              : ''
+            displayFit === 'actual' ? 'overflow-auto' : ''
           }`}
         />
       </div>

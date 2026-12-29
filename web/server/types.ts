@@ -3,6 +3,9 @@ export interface Env {
   ASSETS: Fetcher;
   EDGE_RELAY: DurableObjectNamespace;
   JWT_SECRET?: string;
+  VAULT_SECRET?: string;
+  CI_SYNC_SECRET?: string;
+  DEV_LOCAL_LOGIN?: string;
   ROOT_DOMAIN?: string;
   AUTH_URL?: string;
   GITHUB_REPO?: string;

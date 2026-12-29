@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -77,6 +81,30 @@ func (rc *ReleaseCache) ListFiles() []string {
 	return out
 }
 
+func parseChecksumsTxt(data []byte) map[string]string {
+	hashes := make(map[string]string)
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		sum := strings.ToLower(strings.TrimSpace(fields[0]))
+		if len(sum) != 64 {
+			continue
+		}
+		if _, err := hex.DecodeString(sum); err != nil {
+			continue
+		}
+		name := strings.TrimPrefix(strings.TrimSpace(fields[1]), "*")
+		name = filepath.Base(name)
+		if name != "" {
+			hashes[name] = sum
+		}
+	}
+	return hashes
+}
+
 func (rc *ReleaseCache) resolveTag(client *http.Client, tag, controlURL string) (string, error) {
 	tag = strings.TrimSpace(tag)
 	if tag != "" && tag != "latest" {
@@ -89,28 +117,35 @@ func (rc *ReleaseCache) resolveTag(client *http.Client, tag, controlURL string) 
 	// 1. Prefer Cloudflare Worker control plane (immune to domestic GitHub API EOF / rate limit)
 	if controlURL != "" {
 		u := strings.TrimRight(controlURL, "/") + "/api/devices/latest-version"
-		req, _ := http.NewRequest("GET", u, nil)
-		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-relay/0.4)")
-		if resp, err := client.Do(req); err == nil {
-			var v struct {
-				Tag     string `json:"tag"`
-				Version string `json:"version"`
-			}
-			_ = json.NewDecoder(resp.Body).Decode(&v)
-			resp.Body.Close()
-			if v.Tag != "" {
-				return v.Tag, nil
-			}
-			if v.Version != "" {
-				return "v" + strings.TrimPrefix(v.Version, "v"), nil
+		req, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			log.Printf("[Sync] Invalid controlURL %q: %v", u, err)
+		} else {
+			req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-relay/0.5)")
+			if resp, err := client.Do(req); err == nil {
+				var v struct {
+					Tag     string `json:"tag"`
+					Version string `json:"version"`
+				}
+				_ = json.NewDecoder(resp.Body).Decode(&v)
+				resp.Body.Close()
+				if v.Tag != "" {
+					return v.Tag, nil
+				}
+				if v.Version != "" {
+					return "v" + strings.TrimPrefix(v.Version, "v"), nil
+				}
 			}
 		}
 	}
 
 	// 2. Fallback to GitHub API
 	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/releases/latest", rc.GitHubRepo)
-	req, _ := http.NewRequest("GET", apiURL, nil)
-	req.Header.Set("User-Agent", "cf-remote-relay/0.4")
+	req, err := http.NewRequest("GET", apiURL, nil)
+	if err != nil {
+		return "", fmt.Errorf("build github api request: %w", err)
+	}
+	req.Header.Set("User-Agent", "cf-remote-relay/0.5")
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("fetch release metadata: %w", err)
@@ -132,7 +167,7 @@ func (rc *ReleaseCache) resolveTag(client *http.Client, tag, controlURL string) 
 	return rel.TagName, nil
 }
 
-func (rc *ReleaseCache) downloadAssetWithFallback(client *http.Client, tag, asset, controlURL string) error {
+func (rc *ReleaseCache) downloadAssetWithFallback(client *http.Client, tag, asset, controlURL, expectedSHA256 string) error {
 	var urls []string
 	if controlURL != "" {
 		// Primary: Cloudflare Worker edge proxy to GitHub Releases (avoids domestic GitHub TLS EOF!)
@@ -146,12 +181,17 @@ func (rc *ReleaseCache) downloadAssetWithFallback(client *http.Client, tag, asse
 	if strings.HasPrefix(asset, "remote-agent-") {
 		minBytes = 3 * 1024 * 1024
 	}
+	expectedSHA256 = strings.ToLower(strings.TrimSpace(expectedSHA256))
 
 	var lastErr error
 	for _, u := range urls {
 		for attempt := 1; attempt <= 2; attempt++ {
-			req, _ := http.NewRequest("GET", u, nil)
-			req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-relay/0.4)")
+			req, err := http.NewRequest("GET", u, nil)
+			if err != nil {
+				lastErr = fmt.Errorf("invalid download URL %s: %w", u, err)
+				break
+			}
+			req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-relay/0.5)")
 			resp, err := client.Do(req)
 			if err != nil {
 				lastErr = err
@@ -170,21 +210,34 @@ func (rc *ReleaseCache) downloadAssetWithFallback(client *http.Client, tag, asse
 				resp.Body.Close()
 				return err
 			}
-			n, cpErr := io.Copy(f, resp.Body)
+			hasher := sha256.New()
+			n, cpErr := io.Copy(io.MultiWriter(f, hasher), resp.Body)
 			closeErr := f.Close()
 			resp.Body.Close()
-			if cpErr == nil && closeErr == nil && n >= minBytes {
-				if err := os.Rename(tmpPath, dstPath); err != nil {
-					_ = os.Remove(tmpPath)
-					return err
-				}
-				log.Printf("[Sync] Cached %s (%s, %.1f MB) via %s", asset, tag, float64(n)/(1024*1024), u)
-				return nil
+
+			if cpErr != nil || closeErr != nil || n < minBytes {
+				_ = os.Remove(tmpPath)
+				lastErr = fmt.Errorf("incomplete download (%d bytes, err=%v)", n, cpErr)
+				log.Printf("[Sync] %s attempt %d incomplete: %v", asset, attempt, lastErr)
+				time.Sleep(time.Duration(attempt) * time.Second)
+				continue
 			}
-			_ = os.Remove(tmpPath)
-			lastErr = fmt.Errorf("incomplete download (%d bytes, err=%v)", n, cpErr)
-			log.Printf("[Sync] %s attempt %d incomplete: %v", asset, attempt, lastErr)
-			time.Sleep(time.Duration(attempt) * time.Second)
+
+			gotSHA := hex.EncodeToString(hasher.Sum(nil))
+			if expectedSHA256 != "" && gotSHA != expectedSHA256 {
+				_ = os.Remove(tmpPath)
+				lastErr = fmt.Errorf("sha256 mismatch for %s (got %s, want %s)", asset, gotSHA, expectedSHA256)
+				log.Printf("[Sync] %s attempt %d FAILED checksum verification: %v", asset, attempt, lastErr)
+				time.Sleep(time.Duration(attempt) * time.Second)
+				continue
+			}
+
+			if err := os.Rename(tmpPath, dstPath); err != nil {
+				_ = os.Remove(tmpPath)
+				return err
+			}
+			log.Printf("[Sync] Cached %s (%s, %.1f MB, sha256=%s) via %s", asset, tag, float64(n)/(1024*1024), gotSHA[:12], u)
+			return nil
 		}
 	}
 	return lastErr
@@ -214,8 +267,20 @@ func (rc *ReleaseCache) SyncFromGitHub(tag, controlURL string) (map[string]inter
 		return nil, err
 	}
 
-	assets := []string{
-		"checksums.txt",
+	// Step 1: Download checksums.txt FIRST so every binary can be SHA-256 verified before swapping into cache
+	if err := rc.downloadAssetWithFallback(client, resolvedTag, "checksums.txt", controlURL, ""); err != nil {
+		return nil, fmt.Errorf("download checksums.txt for %s failed: %w", resolvedTag, err)
+	}
+	checksumRaw, err := os.ReadFile(filepath.Join(rc.Dir, "checksums.txt"))
+	if err != nil {
+		return nil, fmt.Errorf("read checksums.txt failed: %w", err)
+	}
+	expectedHashes := parseChecksumsTxt(checksumRaw)
+	if len(expectedHashes) == 0 {
+		return nil, fmt.Errorf("checksums.txt for %s contained no valid SHA-256 entries", resolvedTag)
+	}
+
+	binaries := []string{
 		"remote-agent-linux-amd64",
 		"remote-agent-darwin-arm64",
 		"remote-agent-windows-amd64.exe",
@@ -223,10 +288,16 @@ func (rc *ReleaseCache) SyncFromGitHub(tag, controlURL string) (map[string]inter
 		"remote-agent-darwin-amd64",
 	}
 
-	downloaded := []string{}
+	downloaded := []string{"checksums.txt"}
 	failed := []string{}
-	for _, a := range assets {
-		if err := rc.downloadAssetWithFallback(client, resolvedTag, a, controlURL); err != nil {
+	for _, a := range binaries {
+		expectedSHA := expectedHashes[a]
+		if expectedSHA == "" {
+			log.Printf("[Sync] Skipping %s (%s): missing entry in checksums.txt", a, resolvedTag)
+			failed = append(failed, a)
+			continue
+		}
+		if err := rc.downloadAssetWithFallback(client, resolvedTag, a, controlURL, expectedSHA); err != nil {
 			log.Printf("[Sync] Failed to cache %s (%s): %v", a, resolvedTag, err)
 			failed = append(failed, a)
 		} else {

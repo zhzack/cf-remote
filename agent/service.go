@@ -75,7 +75,7 @@ Start-ScheduledTask -TaskName '%s'
 		return runPrint("powershell", "-NoProfile", "-Command", fmt.Sprintf("Start-ScheduledTask -TaskName '%s'", taskName))
 	case "stop":
 		_ = exec.Command("powershell", "-NoProfile", "-Command", fmt.Sprintf("Stop-ScheduledTask -TaskName '%s' -ErrorAction SilentlyContinue", taskName)).Run()
-		_ = exec.Command("taskkill", "/IM", filepath.Base(exePath), "/F").Run()
+		_ = exec.Command("taskkill", "/FI", fmt.Sprintf("IMAGENAME eq %s", filepath.Base(exePath)), "/FI", fmt.Sprintf("PID ne %d", os.Getpid()), "/F").Run()
 		fmt.Println("已停止 " + taskName)
 		return nil
 	case "status":
@@ -174,7 +174,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 Environment=HOME=%s
-ExecStart=%s -config %s
+ExecStart="%s" -config "%s"
 Restart=always
 RestartSec=3
 

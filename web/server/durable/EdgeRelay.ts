@@ -1,4 +1,16 @@
 import { Env } from '../types';
+import { bytesToBase64 } from '../crypto';
+
+const ALLOWED_CLIENT_TYPES = new Set([
+  'offer',
+  'answer',
+  'ice',
+  'term_open',
+  'term_open_ssh',
+  'term_in',
+  'term_resize',
+  'term_close',
+]);
 
 interface AgentEntry {
   deviceId: string;
@@ -243,6 +255,9 @@ export class EdgeRelay {
     server.addEventListener('message', (ev) => {
       try {
         const msg = JSON.parse(String(ev.data));
+        if (!msg || typeof msg.type !== 'string' || !ALLOWED_CLIENT_TYPES.has(msg.type)) {
+          return;
+        }
         msg.session_id = sessionId;
         msg.device_id = deviceId;
         const ag = this.agents.get(deviceId);
@@ -294,9 +309,7 @@ export class EdgeRelay {
       } else {
         bytes = new TextEncoder().encode(String(ev.data));
       }
-      let bin = '';
-      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-      ag.ws.send(JSON.stringify({ type: 'ssh_tcp_data', device_id: deviceId, req_id: reqId, payload: { b64: btoa(bin) } }));
+      ag.ws.send(JSON.stringify({ type: 'ssh_tcp_data', device_id: deviceId, req_id: reqId, payload: { b64: bytesToBase64(bytes) } }));
     });
 
     const cleanup = () => {

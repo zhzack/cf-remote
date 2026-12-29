@@ -5,6 +5,29 @@ import { Env, UserSession } from './types';
 
 export const DEFAULT_JWT_SECRET = 'dev_only_local_jwt_secret';
 
+export function resolveJwtSecret(c: Context<any, any, any>): string | null {
+  const env = c.env as Env;
+  if (env.JWT_SECRET) return env.JWT_SECRET;
+  if (Boolean(c.req.header('cf-ray'))) return null;
+  return DEFAULT_JWT_SECRET;
+}
+
+export function checkJwtAccess(payload: any): { ok: boolean; error?: string } {
+  if (!payload || !payload.sub) {
+    return { ok: false, error: '登录凭证无效' };
+  }
+  if (payload.status === 'disabled') {
+    return { ok: false, error: '该账号已被管理员封禁' };
+  }
+  if (Array.isArray(payload.apps)) {
+    const isAllowed = payload.apps.includes('*') || payload.apps.includes('remote');
+    if (!isAllowed) {
+      return { ok: false, error: '您尚未获得远程控制平台的访问权限，请联系管理员分配' };
+    }
+  }
+  return { ok: true };
+}
+
 export async function createSessionToken(user: UserSession, secret?: string): Promise<string> {
   const payload = {
     sub: user.id,
@@ -59,12 +82,16 @@ export async function requireAuth(
   c: Context<{ Bindings: Env; Variables: { user: UserSession; token: string } }>,
   next: Next
 ) {
+  const jwtSecret = resolveJwtSecret(c);
+  if (!jwtSecret) {
+    return c.json({ error: '服务端未配置 JWT_SECRET，已拒绝鉴权' }, 500);
+  }
+
   const candidates = extractCandidateTokens(c);
   if (candidates.length === 0) {
     return c.json({ error: '未登录，请先前往统一认证中心登录' }, 401);
   }
 
-  const jwtSecret = c.env.JWT_SECRET || DEFAULT_JWT_SECRET;
   let validPayload: any = null;
   let workingToken = '';
 
@@ -83,15 +110,9 @@ export async function requireAuth(
     return c.json({ error: '登录凭证已过期或无效，请重新登录' }, 401);
   }
 
-  if (validPayload.status === 'disabled') {
-    return c.json({ error: '该账号已被管理员封禁' }, 403);
-  }
-
-  if (Array.isArray(validPayload.apps)) {
-    const isAllowed = validPayload.apps.includes('*') || validPayload.apps.includes('remote');
-    if (!isAllowed) {
-      return c.json({ error: '您尚未获得远程控制平台的访问权限，请联系管理员分配' }, 403);
-    }
+  const access = checkJwtAccess(validPayload);
+  if (!access.ok) {
+    return c.json({ error: access.error }, 403);
   }
 
   const cookieHeader = c.req.header('Cookie') || '';

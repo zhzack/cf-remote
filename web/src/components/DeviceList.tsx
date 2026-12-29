@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Monitor,
   Terminal,
@@ -41,6 +41,7 @@ interface Props {
     patch: { name?: string; slug?: string; group_name?: string; remark?: string; ssh_port?: number }
   ) => Promise<void>;
   onDeleteDevice: (id: string) => Promise<void>;
+  onToast?: (msg: string) => void;
 }
 
 function formatTimeAgo(ts: number): string {
@@ -95,6 +96,7 @@ export const DeviceList: React.FC<Props> = ({
   onOpenServices,
   onUpdateDevice,
   onDeleteDevice,
+  onToast,
 }) => {
   const [selectedGroup, setSelectedGroup] = useState<string>('全部');
   const [keyword, setKeyword] = useState('');
@@ -107,6 +109,7 @@ export const DeviceList: React.FC<Props> = ({
   const [copiedId, setCopiedId] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [lanProbe, setLanProbe] = useState<Record<string, { ip: string; rtt_ms: number; self?: boolean }>>({});
+  const lanProbeBackoffUntilRef = useRef<number>(0);
 
   // Real-time local LAN verification via loopback agent (http://127.0.0.1:18799/_rc_lan_probe),
   // which works cleanly from HTTPS pages AND even when Clash/VPN proxies hide the browser's WAN IP.
@@ -125,21 +128,33 @@ export const DeviceList: React.FC<Props> = ({
         }
       }
     }
+    if (targets.length === 0 || Date.now() < lanProbeBackoffUntilRef.current) {
+      return;
+    }
+
+    let cleanedUp = false;
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 1500);
+    const timer = window.setTimeout(() => ctrl.abort(), 1500);
     fetch(`http://127.0.0.1:18799/_rc_lan_probe?targets=${encodeURIComponent(targets.join(','))}`, {
       signal: ctrl.signal,
     })
       .then((r) => (r.ok ? r.json() : null))
       .then((data: any) => {
         if (data?.ok && data?.reachable) {
+          lanProbeBackoffUntilRef.current = 0;
           setLanProbe(data.reachable);
         }
       })
-      .catch(() => {})
-      .finally(() => clearTimeout(timer));
+      .catch(() => {
+        if (!cleanedUp) {
+          // Back off for 60s when local loopback agent is unavailable so we don't spam ERR_CONNECTION_REFUSED
+          lanProbeBackoffUntilRef.current = Date.now() + 60_000;
+        }
+      })
+      .finally(() => window.clearTimeout(timer));
     return () => {
-      clearTimeout(timer);
+      cleanedUp = true;
+      window.clearTimeout(timer);
       ctrl.abort();
     };
   }, [devices]);
@@ -186,14 +201,18 @@ export const DeviceList: React.FC<Props> = ({
 
   const saveEdit = async () => {
     if (!editingId) return;
-    await onUpdateDevice(editingId, {
-      name: editName.trim(),
-      slug: editSlug.trim(),
-      group_name: editGroup.trim() || '默认分组',
-      remark: editRemark.trim(),
-      ssh_port: editSshPort,
-    });
-    setEditingId(null);
+    try {
+      await onUpdateDevice(editingId, {
+        name: editName.trim(),
+        slug: editSlug.trim(),
+        group_name: editGroup.trim() || '默认分组',
+        remark: editRemark.trim(),
+        ssh_port: editSshPort,
+      });
+      setEditingId(null);
+    } catch (e: any) {
+      onToast?.(e?.message || '更新设备信息失败');
+    }
   };
 
   const copySshCmd = async (d: DeviceItem) => {
@@ -391,9 +410,13 @@ export const DeviceList: React.FC<Props> = ({
                         <Edit3 className="w-3.5 h-3.5" />
                       </button>
                       <button
-                        onClick={() => {
+                        onClick={async () => {
                           if (window.confirm(`确定移除设备「${d.name}」吗？同时会删除关联的子服务映射。`)) {
-                            onDeleteDevice(d.id);
+                            try {
+                              await onDeleteDevice(d.id);
+                            } catch (e: any) {
+                              onToast?.(e?.message || '移除设备失败');
+                            }
                           }
                         }}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-rose-500/10 transition"

@@ -8,17 +8,29 @@ import { relaysRouter } from './routes/relays';
 import { servicesRouter, handleSubdomainServiceProxy } from './routes/services';
 import { forwardsRouter } from './routes/forwards';
 import { getActiveRelayConfig } from './relayResolver';
+import { base64UrlToBytes } from './crypto';
 export { EdgeRelay } from './durable/EdgeRelay';
 
 const app = new Hono<{ Bindings: Env; Variables: { user: UserSession; token: string } }>();
 
+function isAllowedCorsOrigin(origin: string, rootDomain: string): boolean {
+  if (!origin) return false;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin)) return true;
+  const escapedRoot = rootDomain.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const domainRe = new RegExp(`^https://(?:remote|[rs]-[a-z0-9-]+)\\.${escapedRoot}$`, 'i');
+  return domainRe.test(origin);
+}
+
 app.use(
   '*',
   cors({
-    origin: (origin) => origin || '*',
+    origin: (origin, c) => {
+      const rootDomain = (c.env.ROOT_DOMAIN || 'b1uegrey.xyz').toLowerCase();
+      return isAllowedCorsOrigin(origin, rootDomain) ? origin : null;
+    },
     credentials: true,
     allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowHeaders: ['*'],
+    allowHeaders: ['Content-Type', 'Authorization', 'X-Device-Id', 'X-Device-Secret', 'X-Sync-Secret'],
   })
 );
 
@@ -92,6 +104,7 @@ async function ensureSchema(db: D1Database) {
       updated_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_services_device ON device_services(device_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_services_user ON device_services(user_id)`,
     `CREATE TABLE IF NOT EXISTS device_port_forwards (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,
@@ -106,6 +119,9 @@ async function ensureSchema(db: D1Database) {
       updated_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_forwards_user ON device_port_forwards(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_forwards_device ON device_port_forwards(device_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_relay_nodes_user ON relay_nodes(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_pairing_expires ON pairing_codes(expires_at)`,
     `CREATE TABLE IF NOT EXISTS user_settings (
       user_id TEXT PRIMARY KEY,
       webhook_url TEXT DEFAULT '',
@@ -151,23 +167,33 @@ async function ensureSchema(db: D1Database) {
   schemaReady = true;
 }
 
-// Helper: verify HMAC-SHA256 compact ticket for CF Edge DO emergency WebSocket endpoints
+// Helper: constant-time verify HMAC-SHA256 compact ticket for CF Edge DO emergency WebSocket endpoints
 async function verifyCompactTicket(token: string, secret: string): Promise<any | null> {
-  const parts = token.split('.');
-  if (parts.length !== 2) return null;
-  const [payloadB64, sigB64] = parts;
-  const enc = new TextEncoder();
-  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(payloadB64)));
-  let bin = '';
-  for (let i = 0; i < sig.length; i++) bin += String.fromCharCode(sig[i]);
-  const expectedB64 = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
-  if (expectedB64 !== sigB64) return null;
-  const pad = payloadB64.replace(/-/g, '+').replace(/_/g, '/');
-  const jsonStr = atob(pad + '='.repeat((4 - (pad.length % 4)) % 4));
-  const payload = JSON.parse(jsonStr);
-  if (!payload.exp || payload.exp <= Math.floor(Date.now() / 1000)) return null;
-  return payload;
+  try {
+    if (!token || !secret) return null;
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [payloadB64, sigB64] = parts;
+    if (!payloadB64 || !sigB64) return null;
+    const enc = new TextEncoder();
+    const key = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlToBytes(sigB64);
+    const valid = await crypto.subtle.verify('HMAC', key, sigBytes, enc.encode(payloadB64));
+    if (!valid) return null;
+    const payloadBytes = base64UrlToBytes(payloadB64);
+    const payload = JSON.parse(new TextDecoder().decode(payloadBytes));
+    if (!payload || typeof payload !== 'object') return null;
+    if (!payload.exp || payload.exp <= Math.floor(Date.now() / 1000)) return null;
+    return payload;
+  } catch {
+    return null;
+  }
 }
 
 // Subdomain router: s-<slug>.b1uegrey.xyz -> local service reverse proxy
@@ -240,8 +266,16 @@ app.get('/api/edge-ws/:role', async (c) => {
     targetUrl.searchParams.set('mode', ticket.mode || 'full');
     targetUrl.searchParams.set('ice', JSON.stringify(ticket.ice_servers || []));
   } else if (role === 'ssh-tcp' && ticket.kind === 'ssh_tcp') {
+    const requestedPort = parseInt(c.req.query('port') || '22', 10) || 22;
+    if (requestedPort < 1 || requestedPort > 65535) {
+      return c.text('invalid port', 400);
+    }
+    const signedPort = typeof ticket.port === 'number' ? ticket.port : parseInt(String(ticket.port || 0), 10) || 0;
+    if (signedPort > 0 && requestedPort !== signedPort) {
+      return c.text('port mismatch', 403);
+    }
     targetUrl.searchParams.set('device_id', ticket.device_id);
-    targetUrl.searchParams.set('port', c.req.query('port') || '22');
+    targetUrl.searchParams.set('port', String(requestedPort));
   } else {
     return c.text('invalid role or ticket kind', 403);
   }

@@ -14,6 +14,7 @@ type PeerSession struct {
 	SessionID string
 	Mode      string
 	sendSig   func(SignalMessage)
+	onClose   func()
 
 	mu            sync.Mutex
 	pc            *webrtc.PeerConnection
@@ -33,7 +34,22 @@ type PeerSession struct {
 	moveInputCh chan ControlMessage
 }
 
-func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig func(SignalMessage)) (*PeerSession, error) {
+func (ps *PeerSession) allowsDesktop() bool {
+	m := strings.ToLower(strings.TrimSpace(ps.Mode))
+	return m == "" || m == "desktop" || m == "full"
+}
+
+func (ps *PeerSession) allowsTerminal() bool {
+	m := strings.ToLower(strings.TrimSpace(ps.Mode))
+	return m == "" || m == "desktop" || m == "full" || m == "terminal" || m == "ssh"
+}
+
+func (ps *PeerSession) allowsTCPTunnel() bool {
+	m := strings.ToLower(strings.TrimSpace(ps.Mode))
+	return m == "tcp_p2p" || m == "vnc_p2p"
+}
+
+func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig func(SignalMessage), onClose func()) (*PeerSession, error) {
 	rtcICE := make([]webrtc.ICEServer, 0, len(iceServers)+1)
 	for _, s := range iceServers {
 		rtcICE = append(rtcICE, webrtc.ICEServer{
@@ -60,6 +76,7 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 		SessionID:   sessionID,
 		Mode:        mode,
 		sendSig:     sendSig,
+		onClose:     onClose,
 		pc:          pc,
 		inputStopCh: make(chan struct{}),
 		highInputCh: make(chan ControlMessage, 128),
@@ -68,7 +85,7 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 	go ps.runInputDispatcher()
 
 	var videoTrack *webrtc.TrackLocalStaticSample
-	if mode != "terminal" && mode != "ssh" && len(ListDisplays()) > 0 {
+	if ps.allowsDesktop() && len(ListDisplays()) > 0 {
 		videoTrack, err = webrtc.NewTrackLocalStaticSample(
 			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
 			"screen",
@@ -109,6 +126,11 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 		label := dc.Label()
 		switch label {
 		case "control":
+			if !ps.allowsDesktop() {
+				log.Printf("[RTC] Rejected control channel in mode=%q (session=%s)", ps.Mode, ps.SessionID)
+				_ = dc.Close()
+				return
+			}
 			ps.mu.Lock()
 			ps.ctrlDC = dc
 			ps.mu.Unlock()
@@ -116,13 +138,23 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 				ps.handleControlMessage(msg.Data)
 			})
 		case "video":
+			if !ps.allowsDesktop() {
+				log.Printf("[RTC] Rejected video channel in mode=%q (session=%s)", ps.Mode, ps.SessionID)
+				_ = dc.Close()
+				return
+			}
 			ps.videoStreamer.SetDataChannel(dc)
 			dc.OnOpen(func() {
-				if ps.Mode != "terminal" && ps.Mode != "ssh" && len(ListDisplays()) > 0 {
+				if ps.allowsDesktop() && len(ListDisplays()) > 0 {
 					ps.videoStreamer.Start()
 				}
 			})
 		case "terminal":
+			if !ps.allowsTerminal() {
+				log.Printf("[RTC] Rejected terminal channel in mode=%q (session=%s)", ps.Mode, ps.SessionID)
+				_ = dc.Close()
+				return
+			}
 			ps.mu.Lock()
 			ps.termDC = dc
 			ps.mu.Unlock()
@@ -131,7 +163,16 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 			})
 		default:
 			if strings.HasPrefix(label, "tcp:") {
-				ps.attachAgentTCPDataChannel(dc, label)
+				if !ps.allowsTCPTunnel() {
+					log.Printf("[RTC] Rejected tcp channel %q in mode=%q (session=%s)", label, ps.Mode, ps.SessionID)
+					_ = dc.Close()
+					return
+				}
+				forceLocalhost := strings.EqualFold(strings.TrimSpace(ps.Mode), "vnc_p2p")
+				ps.attachAgentTCPDataChannel(dc, label, forceLocalhost)
+			} else {
+				log.Printf("[RTC] Closing unknown channel %q (session=%s)", label, ps.SessionID)
+				_ = dc.Close()
 			}
 		}
 	})
@@ -293,6 +334,10 @@ func (ps *PeerSession) handleControlMessage(raw []byte) {
 }
 
 func (ps *PeerSession) HandleWSSTerminal(msgType string, payload json.RawMessage) {
+	if !ps.allowsTerminal() {
+		log.Printf("[RTC] Rejected WSS terminal msg %q in mode=%q (session=%s)", msgType, ps.Mode, ps.SessionID)
+		return
+	}
 	var tm TerminalMessage
 	_ = json.Unmarshal(payload, &tm)
 	switch msgType {
@@ -380,6 +425,9 @@ func (ps *PeerSession) attachTerminalBackend(backend TerminalBackend, viaWSS boo
 }
 
 func (ps *PeerSession) handleTerminalMessage(raw []byte, viaWSS bool) {
+	if !ps.allowsTerminal() {
+		return
+	}
 	var tm TerminalMessage
 	if err := json.Unmarshal(raw, &tm); err != nil {
 		return
@@ -395,13 +443,15 @@ func (ps *PeerSession) handleTerminalMessage(raw []byte, viaWSS bool) {
 		ps.attachTerminalBackend(ptySess, viaWSS)
 
 	case "open_ssh":
-		sshSess, err := StartSSHPTY(tm.Host, tm.Port, tm.User, tm.Password, tm.PrivateKey, tm.Cols, tm.Rows)
-		if err != nil {
-			ps.sendTermOutput([]byte("\r\n\x1b[31m[SSH 登录失败]\x1b[0m "+err.Error()+"\r\n"), viaWSS)
-			ps.sendTermExit(1, viaWSS)
-			return
-		}
-		ps.attachTerminalBackend(sshSess, viaWSS)
+		go func(m TerminalMessage) {
+			sshSess, err := StartSSHPTY(m.Host, m.Port, m.User, m.Password, m.PrivateKey, m.Cols, m.Rows)
+			if err != nil {
+				ps.sendTermOutput([]byte("\r\n\x1b[31m[SSH 登录失败]\x1b[0m "+err.Error()+"\r\n"), viaWSS)
+				ps.sendTermExit(1, viaWSS)
+				return
+			}
+			ps.attachTerminalBackend(sshSess, viaWSS)
+		}(tm)
 
 	case "in":
 		ps.mu.Lock()
@@ -447,6 +497,7 @@ func (ps *PeerSession) Close() {
 	ps.term = nil
 	vs := ps.videoStreamer
 	pc := ps.pc
+	onClose := ps.onClose
 	ps.mu.Unlock()
 
 	if ps.inputStopCh != nil {
@@ -460,5 +511,8 @@ func (ps *PeerSession) Close() {
 	}
 	if pc != nil {
 		_ = pc.Close()
+	}
+	if onClose != nil {
+		onClose()
 	}
 }

@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import { Env, UserSession, DeviceRow, SysInfoPayload } from '../types';
-import { requireAuth, extractCandidateTokens, DEFAULT_JWT_SECRET } from '../auth';
+import { requireAuth, extractCandidateTokens, resolveJwtSecret, checkJwtAccess } from '../auth';
 import { verify } from 'hono/jwt';
 import {
   buildICEServers,
@@ -13,8 +13,27 @@ import {
 } from '../crypto';
 import { getActiveRelayConfig, getEmergencyDOClientWsUrl, getEmergencyDOWsUrl, slugifyName } from '../relayResolver';
 import { dispatchUserWebhook } from '../webhook';
+import { syncForwardsToActiveRelay } from './forwards';
 
 export const devicesRouter = new Hono<{ Bindings: Env; Variables: { user: UserSession; token: string } }>();
+
+function isBlockedSshProbeHost(rawHost: string): boolean {
+  const host = rawHost.trim().replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === '0.0.0.0' || host === '::' || host === '::1') return true;
+  if (/^0+:0+:0+:0+:0+:0+:0+:[01]$/.test(host)) return true;
+  if (host.startsWith('127.')) return true;
+  if (host.startsWith('169.254.')) return true;
+  if (host.startsWith('fe80:')) return true;
+  if (host.startsWith('::ffff:')) {
+    const mapped = host.slice('::ffff:'.length);
+    if (mapped === '0.0.0.0' || mapped.startsWith('127.') || mapped.startsWith('169.254.')) {
+      return true;
+    }
+  }
+  return false;
+}
 
 interface RelayOnlineEntry {
   device_id: string;
@@ -306,25 +325,39 @@ devicesRouter.post('/pair-code', requireAuth, async (c) => {
   });
 });
 
-// 3. Agent registers itself with pairing code
+// 3. Agent registers itself with pairing code (atomic single-use claim)
 devicesRouter.post('/register', async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body || !body.code) return c.json({ error: '缺少配对码 code' }, 400);
 
   const code = String(body.code).trim().toUpperCase();
   const now = Date.now();
-  const pairRow = await c.env.DB.prepare('SELECT * FROM pairing_codes WHERE code = ?').bind(code).first<{
-    code: string;
-    user_id: string;
-    group_name: string;
-    device_slug: string;
-    expires_at: number;
-    used_at: number;
-  }>();
+  const claim = await c.env.DB.prepare(
+    'UPDATE pairing_codes SET used_at = ? WHERE code = ? AND used_at = 0 AND expires_at > ?'
+  )
+    .bind(now, code, now)
+    .run();
 
+  if (!claim.meta || claim.meta.changes !== 1) {
+    const existing = await c.env.DB.prepare('SELECT used_at, expires_at FROM pairing_codes WHERE code = ?')
+      .bind(code)
+      .first<{ used_at: number; expires_at: number }>();
+    if (!existing) return c.json({ error: '配对码不存在' }, 404);
+    if (existing.used_at > 0) return c.json({ error: '该配对码已被使用，请重新生成' }, 400);
+    return c.json({ error: '配对码已过期，请重新生成' }, 400);
+  }
+
+  const pairRow = await c.env.DB.prepare('SELECT * FROM pairing_codes WHERE code = ?')
+    .bind(code)
+    .first<{
+      code: string;
+      user_id: string;
+      group_name: string;
+      device_slug: string;
+      expires_at: number;
+      used_at: number;
+    }>();
   if (!pairRow) return c.json({ error: '配对码不存在' }, 404);
-  if (pairRow.used_at > 0) return c.json({ error: '该配对码已被使用，请重新生成' }, 400);
-  if (pairRow.expires_at < now) return c.json({ error: '配对码已过期，请重新生成' }, 400);
 
   const sysinfo: SysInfoPayload = body.sysinfo || {};
   const deviceId = 'dev_' + randomHex(8);
@@ -335,13 +368,12 @@ devicesRouter.post('/register', async (c) => {
   const slug = await allocateUniqueSlug(c.env.DB, preferredSlug);
   const publicIp = c.req.header('cf-connecting-ip') || '';
 
-  await c.env.DB.batch([
-    c.env.DB.prepare('UPDATE pairing_codes SET used_at = ? WHERE code = ?').bind(now, code),
-    c.env.DB.prepare(
-      `INSERT INTO devices
-       (id, user_id, name, slug, group_name, remark, secret_hash, os, arch, hostname, ip_local, public_ip, lan_ips_json, lan_port, ssh_port, has_display, has_ffmpeg, screens_json, agent_version, last_seen_at, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).bind(
+  await c.env.DB.prepare(
+    `INSERT INTO devices
+     (id, user_id, name, slug, group_name, remark, secret_hash, os, arch, hostname, ip_local, public_ip, lan_ips_json, lan_port, ssh_port, has_display, has_ffmpeg, screens_json, agent_version, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  )
+    .bind(
       deviceId,
       pairRow.user_id,
       name,
@@ -363,8 +395,8 @@ devicesRouter.post('/register', async (c) => {
       now,
       now,
       now
-    ),
-  ]);
+    )
+    .run();
 
   const origin = new URL(c.req.url).origin;
   const active = await getActiveRelayConfig(c.env, origin);
@@ -467,15 +499,25 @@ devicesRouter.get('/resolve-ssh', async (c) => {
   let userId = '';
 
   // Auth option 1: SSO JWT Bearer
-  const jwtSecret = c.env.JWT_SECRET || DEFAULT_JWT_SECRET;
-  for (const tk of extractCandidateTokens(c)) {
-    try {
-      const p: any = await verify(tk, jwtSecret, 'HS256');
-      if (p && p.sub) {
-        userId = String(p.sub);
-        break;
-      }
-    } catch {}
+  const candidateTokens = extractCandidateTokens(c);
+  if (candidateTokens.length > 0) {
+    const jwtSecret = resolveJwtSecret(c);
+    if (!jwtSecret) {
+      return c.json({ error: '服务端未配置 JWT_SECRET，已拒绝鉴权' }, 500);
+    }
+    for (const tk of candidateTokens) {
+      try {
+        const p: any = await verify(tk, jwtSecret, 'HS256');
+        if (p && p.sub) {
+          const access = checkJwtAccess(p);
+          if (!access.ok) {
+            return c.json({ error: access.error }, 403);
+          }
+          userId = String(p.sub);
+          break;
+        }
+      } catch {}
+    }
   }
 
   // Auth option 2: Paired local Agent credentials (zero extra login on your own PC!)
@@ -511,6 +553,10 @@ devicesRouter.get('/resolve-ssh', async (c) => {
   const onlineRes = await fetchOnlineMap(c.env, userId, origin);
   const live = onlineRes.map.get(row.id);
 
+  const sshPort = live?.sysinfo?.ssh_port || row.ssh_port || 22;
+  const requestedPortRaw = parseInt(c.req.query('port') || '0', 10) || 0;
+  const targetPort = requestedPortRaw > 0 && requestedPortRaw <= 65535 ? requestedPortRaw : sshPort;
+
   const active = await getActiveRelayConfig(c.env, origin);
   const exp = Math.floor(Date.now() / 1000) + 300;
   const token = await signRelayTicket(
@@ -518,6 +564,7 @@ devicesRouter.get('/resolve-ssh', async (c) => {
       kind: 'ssh_tcp',
       device_id: row.id,
       user_id: userId,
+      port: targetPort,
       exp,
     },
     active.relaySecret
@@ -548,14 +595,14 @@ devicesRouter.get('/resolve-ssh', async (c) => {
     },
     active.relaySecret
   );
-  const iceServers = await buildICEServers(userId, active.turnHost, active.turnPort, active.turnSecret);
+  const iceServers = await buildICEServers(userId, active.turnHost, active.turnPort, active.turnSecret, 24 * 3600);
 
   return c.json({
     device_id: row.id,
     slug: row.slug,
     lan_ips: lanIps,
     lan_port: live?.sysinfo?.lan_port || row.lan_port || 0,
-    ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
+    ssh_port: sshPort,
     ws_url: wsUrl,
     direct_ws_url: directWsUrl,
     token,
@@ -571,6 +618,12 @@ devicesRouter.post('/ssh-probe', requireAuth, async (c) => {
   const body = await c.req.json().catch(() => null);
   if (!body || !body.host) return c.json({ error: '请填写主机地址' }, 400);
 
+  const host = String(body.host).trim();
+  if (isBlockedSshProbeHost(host)) {
+    return c.json({ error: '禁止探测回环、链路本地或元数据地址' }, 400);
+  }
+  const port = Math.min(65535, Math.max(1, parseInt(String(body.port || 22), 10) || 22));
+
   const origin = new URL(c.req.url).origin;
   const active = await getActiveRelayConfig(c.env, origin);
   if (active.isFallbackDO) {
@@ -585,8 +638,8 @@ devicesRouter.post('/ssh-probe', requireAuth, async (c) => {
         'X-Relay-Secret': active.relaySecret,
       },
       body: JSON.stringify({
-        host: String(body.host).trim(),
-        port: parseInt(String(body.port || 22), 10) || 22,
+        host,
+        port,
         timeout_ms: 4000,
       }),
     });
@@ -605,6 +658,16 @@ devicesRouter.post('/ssh-deploy', requireAuth, async (c) => {
   }
   if (!body.password && !body.private_key) {
     return c.json({ error: '请提供 SSH 密码或私钥' }, 400);
+  }
+
+  const jumpDeviceId = body.jump_device_id ? String(body.jump_device_id).trim() : '';
+  if (jumpDeviceId) {
+    const jumpDev = await c.env.DB.prepare('SELECT id FROM devices WHERE id = ? AND user_id = ?')
+      .bind(jumpDeviceId, user.id)
+      .first();
+    if (!jumpDev) {
+      return c.json({ error: '跳板机设备不存在或无权限' }, 404);
+    }
   }
 
   const origin = new URL(c.req.url).origin;
@@ -630,8 +693,9 @@ devicesRouter.post('/ssh-deploy', requireAuth, async (c) => {
   const qs = `code=${code}${deviceName ? `&name=${encodeURIComponent(deviceName)}` : ''}${slug ? `&slug=${encodeURIComponent(slug)}` : ''}&service=${autostart ? '1' : '0'}`;
 
   const deployPayload = {
+    owner_id: user.id,
     host: String(body.host).trim(),
-    port: parseInt(String(body.port || 22), 10) || 22,
+    port: Math.min(65535, Math.max(1, parseInt(String(body.port || 22), 10) || 22)),
     username: String(body.username).trim(),
     password: body.password ? String(body.password) : '',
     private_key: body.private_key ? String(body.private_key) : '',
@@ -640,7 +704,7 @@ devicesRouter.post('/ssh-deploy', requireAuth, async (c) => {
     device_name: deviceName,
     device_slug: slug,
     autostart,
-    jump_device_id: body.jump_device_id ? String(body.jump_device_id).trim() : '',
+    jump_device_id: jumpDeviceId,
     install_sh_url: `${origin}/install.sh?${qs}`,
     install_ps1_url: `${origin}/install.ps1?${qs}`,
   };
@@ -724,14 +788,16 @@ devicesRouter.patch('/:id', requireAuth, async (c) => {
   return c.json({ success: true });
 });
 
-// 9. Delete device
+// 9. Delete device (cascade services & port forwards and reconcile ECS listeners)
 devicesRouter.delete('/:id', requireAuth, async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
   await c.env.DB.batch([
     c.env.DB.prepare('DELETE FROM device_services WHERE device_id = ? AND user_id = ?').bind(id, user.id),
+    c.env.DB.prepare('DELETE FROM device_port_forwards WHERE device_id = ? AND user_id = ?').bind(id, user.id),
     c.env.DB.prepare('DELETE FROM devices WHERE id = ? AND user_id = ?').bind(id, user.id),
   ]);
+  await syncForwardsToActiveRelay(c.env, new URL(c.req.url).origin);
   return c.json({ success: true });
 });
 
@@ -755,7 +821,7 @@ devicesRouter.post('/:id/connect', requireAuth, async (c) => {
   const live = onlineRes.map.get(row.id);
 
   const sessionId = 'ses_' + randomHex(8);
-  const iceServers = await buildICEServers(user.id, active.turnHost, active.turnPort, active.turnSecret, 3600);
+  const iceServers = await buildICEServers(user.id, active.turnHost, active.turnPort, active.turnSecret, 24 * 3600);
   const exp = Math.floor(Date.now() / 1000) + 300;
 
   const token = await signRelayTicket(
@@ -847,6 +913,7 @@ devicesRouter.post('/:id/vnc-ticket', requireAuth, async (c) => {
       kind: 'ssh_tcp',
       device_id: row.id,
       user_id: user.id,
+      port,
       exp,
     },
     active.relaySecret
@@ -857,6 +924,21 @@ devicesRouter.post('/:id/vnc-ticket', requireAuth, async (c) => {
     ? `${origin.replace(/^http/, 'ws')}/api/edge-ws/ssh-tcp`
     : `${active.wsUrl}/ws/ssh-tcp`;
   const wsUrl = `${wsBase}?token=${encodeURIComponent(token)}&port=${port}`;
+
+  const vncSessionId = 'vnc_' + randomHex(8);
+  const iceServers = await buildICEServers(user.id, active.turnHost, active.turnPort, active.turnSecret, 24 * 3600);
+  const vncRtcToken = await signRelayTicket(
+    {
+      kind: 'client',
+      session_id: vncSessionId,
+      device_id: row.id,
+      user_id: user.id,
+      mode: 'vnc_p2p',
+      ice_servers: iceServers,
+      exp,
+    },
+    active.relaySecret
+  );
 
   const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '';
   try {
@@ -881,6 +963,12 @@ devicesRouter.post('/:id/vnc-ticket', requireAuth, async (c) => {
     ws_url: wsUrl,
     port,
     via_edge_do: useEdgeDo,
+    rtc: {
+      session_id: vncSessionId,
+      relay_ws_url: useEdgeDo ? getEmergencyDOClientWsUrl(origin) : active.wsUrl,
+      token: vncRtcToken,
+      ice_servers: iceServers,
+    },
     device: {
       id: row.id,
       name: row.name,
@@ -919,6 +1007,7 @@ devicesRouter.post('/:id/rdp-ticket', requireAuth, async (c) => {
       kind: 'ssh_tcp',
       device_id: row.id,
       user_id: user.id,
+      port,
       exp,
     },
     active.relaySecret
@@ -1008,10 +1097,12 @@ devicesRouter.get('/:id/credentials', requireAuth, async (c) => {
     .first<{ id: string; vnc_creds_enc?: string; ssh_creds_enc?: string }>();
   if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
 
-  const secret = c.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const jwtSecret = resolveJwtSecret(c);
+  if (!jwtSecret) return c.json({ error: '服务端未配置 JWT_SECRET' }, 500);
+  const vaultSecret = c.env.VAULT_SECRET || jwtSecret;
   const [vnc, ssh] = await Promise.all([
-    decryptVaultJson<{ username?: string; password?: string }>(row.vnc_creds_enc, secret),
-    decryptVaultJson<{ username?: string; password?: string; private_key?: string; port?: number }>(row.ssh_creds_enc, secret),
+    decryptVaultJson<{ username?: string; password?: string }>(row.vnc_creds_enc, vaultSecret, jwtSecret),
+    decryptVaultJson<{ username?: string; password?: string; private_key?: string; port?: number }>(row.ssh_creds_enc, vaultSecret, jwtSecret),
   ]);
   return c.json({ vnc, ssh });
 });
@@ -1025,16 +1116,18 @@ devicesRouter.put('/:id/credentials', requireAuth, async (c) => {
     .first<{ id: string }>();
   if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
 
-  const secret = c.env.JWT_SECRET || DEFAULT_JWT_SECRET;
+  const jwtSecret = resolveJwtSecret(c);
+  if (!jwtSecret) return c.json({ error: '服务端未配置 JWT_SECRET' }, 500);
+  const vaultSecret = c.env.VAULT_SECRET || jwtSecret;
   const now = Date.now();
   if (body.vnc !== undefined) {
-    const enc = body.vnc ? await encryptVaultJson(body.vnc, secret) : '';
+    const enc = body.vnc ? await encryptVaultJson(body.vnc, vaultSecret) : '';
     await c.env.DB.prepare('UPDATE devices SET vnc_creds_enc = ?, updated_at = ? WHERE id = ? AND user_id = ?')
       .bind(enc, now, id, user.id)
       .run();
   }
   if (body.ssh !== undefined) {
-    const enc = body.ssh ? await encryptVaultJson(body.ssh, secret) : '';
+    const enc = body.ssh ? await encryptVaultJson(body.ssh, vaultSecret) : '';
     await c.env.DB.prepare('UPDATE devices SET ssh_creds_enc = ?, updated_at = ? WHERE id = ? AND user_id = ?')
       .bind(enc, now, id, user.id)
       .run();

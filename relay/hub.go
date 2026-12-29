@@ -59,14 +59,49 @@ func (c *ClientConn) Send(msg SignalMessage) error {
 }
 
 type SSHTCPConn struct {
-	StreamID string
-	DeviceID string
-	Conn     *websocket.Conn
-	RawConn  net.Conn
-	mu       sync.Mutex
+	StreamID   string
+	DeviceID   string
+	Conn       *websocket.Conn
+	RawConn    net.Conn
+	mu         sync.Mutex
+	outCh      chan []byte
+	closeCh    chan struct{}
+	closeOnce  sync.Once
+	onWriteErr func()
 }
 
-func (s *SSHTCPConn) WriteBinary(data []byte) error {
+func newSSHTCPConn(streamID, deviceID string, ws *websocket.Conn, raw net.Conn, onWriteErr func()) *SSHTCPConn {
+	s := &SSHTCPConn{
+		StreamID:   streamID,
+		DeviceID:   deviceID,
+		Conn:       ws,
+		RawConn:    raw,
+		outCh:      make(chan []byte, 128),
+		closeCh:    make(chan struct{}),
+		onWriteErr: onWriteErr,
+	}
+	go s.writeLoop()
+	return s
+}
+
+func (s *SSHTCPConn) writeLoop() {
+	for {
+		select {
+		case <-s.closeCh:
+			return
+		case data := <-s.outCh:
+			if err := s.writeBinaryDirect(data); err != nil {
+				_ = s.Close()
+				if s.onWriteErr != nil {
+					s.onWriteErr()
+				}
+				return
+			}
+		}
+	}
+}
+
+func (s *SSHTCPConn) writeBinaryDirect(data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.RawConn != nil {
@@ -74,23 +109,63 @@ func (s *SSHTCPConn) WriteBinary(data []byte) error {
 		_, err := s.RawConn.Write(data)
 		return err
 	}
-	_ = s.Conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
-	return s.Conn.WriteMessage(websocket.BinaryMessage, data)
+	if s.Conn != nil {
+		_ = s.Conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		return s.Conn.WriteMessage(websocket.BinaryMessage, data)
+	}
+	return errors.New("stream has no underlying connection")
+}
+
+func (s *SSHTCPConn) WritePing() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.Conn == nil {
+		return errors.New("not a websocket stream")
+	}
+	_ = s.Conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return s.Conn.WriteMessage(websocket.PingMessage, nil)
+}
+
+// Enqueue performs a non-blocking handoff to the stream's dedicated writer goroutine.
+// Returns false if the stream is closed or its outbound queue is full (slow consumer).
+func (s *SSHTCPConn) Enqueue(data []byte) bool {
+	select {
+	case <-s.closeCh:
+		return false
+	default:
+	}
+	select {
+	case <-s.closeCh:
+		return false
+	case s.outCh <- data:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *SSHTCPConn) Close() error {
-	if s.RawConn != nil {
-		return s.RawConn.Close()
-	}
-	if s.Conn != nil {
-		return s.Conn.Close()
-	}
-	return nil
+	var err error
+	s.closeOnce.Do(func() {
+		close(s.closeCh)
+		if s.RawConn != nil {
+			err = s.RawConn.Close()
+		} else if s.Conn != nil {
+			err = s.Conn.Close()
+		}
+	})
+	return err
+}
+
+type httpProxyWaiter struct {
+	DeviceID string
+	Ch       chan json.RawMessage
 }
 
 type JumpDeployWaiter struct {
-	OnLog func(string)
-	Done  chan struct {
+	DeviceID string
+	OnLog    func(string)
+	Done     chan struct {
 		OK  bool
 		Msg string
 	}
@@ -106,19 +181,19 @@ type OnlineDeviceInfo struct {
 }
 
 type Hub struct {
-	mu           sync.RWMutex
-	agents       map[string]*AgentConn
-	sessions     map[string]*ClientConn
-	httpWaiters  map[string]chan json.RawMessage
-	sshStreams   map[string]*SSHTCPConn
-	jumpWaiters  map[string]*JumpDeployWaiter
+	mu          sync.RWMutex
+	agents      map[string]*AgentConn
+	sessions    map[string]*ClientConn
+	httpWaiters map[string]*httpProxyWaiter
+	sshStreams  map[string]*SSHTCPConn
+	jumpWaiters map[string]*JumpDeployWaiter
 }
 
 func NewHub() *Hub {
 	return &Hub{
 		agents:      make(map[string]*AgentConn),
 		sessions:    make(map[string]*ClientConn),
-		httpWaiters: make(map[string]chan json.RawMessage),
+		httpWaiters: make(map[string]*httpProxyWaiter),
 		sshStreams:  make(map[string]*SSHTCPConn),
 		jumpWaiters: make(map[string]*JumpDeployWaiter),
 	}
@@ -143,10 +218,14 @@ func (h *Hub) RegisterAgent(a *AgentConn) {
 
 func (h *Hub) UnregisterAgent(a *AgentConn) {
 	h.mu.Lock()
-	if cur, ok := h.agents[a.DeviceID]; ok && cur == a {
-		delete(h.agents, a.DeviceID)
-		log.Printf("[Hub] Agent offline: device=%s", a.DeviceID)
+	cur, ok := h.agents[a.DeviceID]
+	if !ok || cur != a {
+		h.mu.Unlock()
+		return
 	}
+	delete(h.agents, a.DeviceID)
+	log.Printf("[Hub] Agent offline: device=%s", a.DeviceID)
+
 	var affected []*ClientConn
 	for _, cl := range h.sessions {
 		if cl.DeviceID == a.DeviceID {
@@ -292,11 +371,11 @@ func (h *Hub) ForwardToAgent(sessionID, deviceID string, msg SignalMessage) {
 	_ = agent.Send(msg)
 }
 
-func (h *Hub) ForwardToClient(sessionID string, msg SignalMessage) {
+func (h *Hub) ForwardToClient(agentDeviceID, sessionID string, msg SignalMessage) {
 	h.mu.RLock()
 	cl := h.sessions[sessionID]
 	h.mu.RUnlock()
-	if cl == nil {
+	if cl == nil || cl.DeviceID != agentDeviceID {
 		return
 	}
 	msg.SessionID = sessionID
@@ -315,7 +394,7 @@ func (h *Hub) ProxyHTTP(deviceID string, reqPayload json.RawMessage, timeout tim
 	reqID := randomID("hpr_")
 	ch := make(chan json.RawMessage, 1)
 	h.mu.Lock()
-	h.httpWaiters[reqID] = ch
+	h.httpWaiters[reqID] = &httpProxyWaiter{DeviceID: deviceID, Ch: ch}
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
@@ -340,15 +419,16 @@ func (h *Hub) ProxyHTTP(deviceID string, reqPayload json.RawMessage, timeout tim
 	}
 }
 
-func (h *Hub) HandleHTTPProxyResp(reqID string, payload json.RawMessage) {
+func (h *Hub) HandleHTTPProxyResp(agentDeviceID, reqID string, payload json.RawMessage) {
 	h.mu.RLock()
-	ch := h.httpWaiters[reqID]
+	w := h.httpWaiters[reqID]
 	h.mu.RUnlock()
-	if ch != nil {
-		select {
-		case ch <- payload:
-		default:
-		}
+	if w == nil || w.DeviceID != agentDeviceID {
+		return
+	}
+	select {
+	case w.Ch <- payload:
+	default:
 	}
 }
 
@@ -362,11 +442,9 @@ func (h *Hub) OpenRawTCPStream(deviceID, localHost string, localPort int, raw ne
 	}
 
 	streamID := randomID("frp_")
-	st := &SSHTCPConn{
-		StreamID: streamID,
-		DeviceID: deviceID,
-		RawConn:  raw,
-	}
+	st := newSSHTCPConn(streamID, deviceID, nil, raw, func() {
+		h.CloseSSHTCPStream(streamID, deviceID)
+	})
 	h.mu.Lock()
 	h.sshStreams[streamID] = st
 	h.mu.Unlock()
@@ -397,11 +475,9 @@ func (h *Hub) OpenSSHTCPStream(deviceID string, sshPort int, conn *websocket.Con
 	}
 
 	streamID := randomID("ssh_")
-	st := &SSHTCPConn{
-		StreamID: streamID,
-		DeviceID: deviceID,
-		Conn:     conn,
-	}
+	st := newSSHTCPConn(streamID, deviceID, conn, nil, func() {
+		h.CloseSSHTCPStream(streamID, deviceID)
+	})
 	h.mu.Lock()
 	h.sshStreams[streamID] = st
 	h.mu.Unlock()
@@ -437,18 +513,20 @@ func (h *Hub) SendSSHTCPToAgent(streamID, deviceID string, data []byte) error {
 	})
 }
 
-func (h *Hub) HandleSSHTCPFromAgent(msg SignalMessage) {
+func (h *Hub) HandleSSHTCPFromAgent(agentDeviceID string, msg SignalMessage) {
 	h.mu.RLock()
 	st := h.sshStreams[msg.ReqID]
 	h.mu.RUnlock()
-	if st == nil {
+	if st == nil || st.DeviceID != agentDeviceID {
 		return
 	}
 	if msg.Type == "ssh_tcp_close" {
-		_ = st.Close()
 		h.mu.Lock()
-		delete(h.sshStreams, msg.ReqID)
+		if cur, ok := h.sshStreams[msg.ReqID]; ok && cur == st {
+			delete(h.sshStreams, msg.ReqID)
+		}
 		h.mu.Unlock()
+		_ = st.Close()
 		return
 	}
 	var body struct {
@@ -456,17 +534,27 @@ func (h *Hub) HandleSSHTCPFromAgent(msg SignalMessage) {
 	}
 	if err := json.Unmarshal(msg.Payload, &body); err == nil && body.B64 != "" {
 		if raw, err := base64.StdEncoding.DecodeString(body.B64); err == nil {
-			_ = st.WriteBinary(raw)
+			if !st.Enqueue(raw) {
+				// Slow consumer or already closed: tear down this stream without blocking Agent WS read loop
+				_ = st.Close()
+				go h.CloseSSHTCPStream(msg.ReqID, agentDeviceID)
+			}
 		}
 	}
 }
 
 func (h *Hub) CloseSSHTCPStream(streamID, deviceID string) {
 	h.mu.Lock()
-	delete(h.sshStreams, streamID)
+	st, existed := h.sshStreams[streamID]
+	if existed {
+		delete(h.sshStreams, streamID)
+	}
 	agent := h.agents[deviceID]
 	h.mu.Unlock()
-	if agent != nil {
+	if st != nil {
+		_ = st.Close()
+	}
+	if existed && agent != nil {
 		_ = agent.Send(SignalMessage{
 			Type:     "ssh_tcp_close",
 			DeviceID: deviceID,
@@ -476,17 +564,21 @@ func (h *Hub) CloseSSHTCPStream(streamID, deviceID string) {
 }
 
 // RunJumpSSHDeploy delegates an SSH install task to an already-online LAN Agent.
-func (h *Hub) RunJumpSSHDeploy(jumpDeviceID string, req SSHDeployRequest, onLog func(string)) (bool, string) {
+func (h *Hub) RunJumpSSHDeploy(jumpDeviceID, ownerID string, req SSHDeployRequest, onLog func(string)) (bool, string) {
 	h.mu.RLock()
 	agent := h.agents[jumpDeviceID]
 	h.mu.RUnlock()
 	if agent == nil {
 		return false, "所选内网跳板设备当前离线"
 	}
+	if ownerID != "" && agent.OwnerID != ownerID {
+		return false, "无权使用该跳板设备"
+	}
 
 	reqID := randomID("jmp_")
 	waiter := &JumpDeployWaiter{
-		OnLog: onLog,
+		DeviceID: jumpDeviceID,
+		OnLog:    onLog,
 		Done: make(chan struct {
 			OK  bool
 			Msg string
@@ -519,11 +611,11 @@ func (h *Hub) RunJumpSSHDeploy(jumpDeviceID string, req SSHDeployRequest, onLog 
 	}
 }
 
-func (h *Hub) HandleJumpDeployMsg(msg SignalMessage) {
+func (h *Hub) HandleJumpDeployMsg(agentDeviceID string, msg SignalMessage) {
 	h.mu.RLock()
 	w := h.jumpWaiters[msg.ReqID]
 	h.mu.RUnlock()
-	if w == nil {
+	if w == nil || w.DeviceID != agentDeviceID {
 		return
 	}
 	if msg.Type == "ssh_deploy_log" {

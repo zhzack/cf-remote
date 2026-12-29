@@ -18,6 +18,20 @@ type TURNConfig struct {
 	EnableTCP  bool
 }
 
+func isAllowedTURNPeerIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast() {
+		return false
+	}
+	return true
+}
+
 func StartTURNServer(cfg TURNConfig) (*turn.Server, error) {
 	if cfg.PublicIP == "" {
 		return nil, fmt.Errorf("PUBLIC_IP is required to start TURN server")
@@ -40,6 +54,14 @@ func StartTURNServer(cfg TURNConfig) (*turn.Server, error) {
 		MaxPort:      cfg.MaxPort,
 	}
 
+	permHandler := func(clientAddr net.Addr, peerIP net.IP) bool {
+		if !isAllowedTURNPeerIP(peerIP) {
+			log.Printf("[TURN] Denied peer permission from %v to disallowed IP %v", clientAddr, peerIP)
+			return false
+		}
+		return true
+	}
+
 	serverCfg := turn.ServerConfig{
 		Realm: cfg.Realm,
 		AuthHandler: func(username string, realm string, srcAddr net.Addr) ([]byte, bool) {
@@ -49,20 +71,24 @@ func StartTURNServer(cfg TURNConfig) (*turn.Server, error) {
 			{
 				PacketConn:            udpListener,
 				RelayAddressGenerator: relayGen,
+				PermissionHandler:     permHandler,
 			},
 		},
 	}
 
+	var tcpListener net.Listener
 	if cfg.EnableTCP {
 		tcpAddr := fmt.Sprintf("0.0.0.0:%d", cfg.Port)
-		tcpListener, err := net.Listen("tcp4", tcpAddr)
+		ln, err := net.Listen("tcp4", tcpAddr)
 		if err != nil {
 			log.Printf("[TURN] Warning: TCP listen on %s failed (%v); continuing with UDP only", tcpAddr, err)
 		} else {
+			tcpListener = ln
 			serverCfg.ListenerConfigs = []turn.ListenerConfig{
 				{
 					Listener:              tcpListener,
 					RelayAddressGenerator: relayGen,
+					PermissionHandler:     permHandler,
 				},
 			}
 		}
@@ -71,6 +97,9 @@ func StartTURNServer(cfg TURNConfig) (*turn.Server, error) {
 	srv, err := turn.NewServer(serverCfg)
 	if err != nil {
 		_ = udpListener.Close()
+		if tcpListener != nil {
+			_ = tcpListener.Close()
+		}
 		return nil, fmt.Errorf("create TURN server: %w", err)
 	}
 

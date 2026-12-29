@@ -4,14 +4,16 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
 	"image/draw"
 	_ "image/jpeg"
-	"log"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,55 +24,107 @@ var (
 	macScreenMu      sync.Mutex
 	macScreens       []ScreenDesc
 	macLastProbeTime time.Time
-	macLastErrLogged string
+	macDisplayResRe  = regexp.MustCompile(`(\d+)\s*x\s*(\d+)`)
 )
 
+// ListDisplays enumerates macOS displays via `system_profiler SPDisplaysDataType -json` (cached 60s),
+// avoiding periodic Retina `/usr/sbin/screencapture` disk writes and Screen Recording probes while idle.
 func ListDisplays() []ScreenDesc {
 	macScreenMu.Lock()
-	if len(macScreens) > 0 && time.Since(macLastProbeTime) < 30*time.Second {
+	if !macLastProbeTime.IsZero() && time.Since(macLastProbeTime) < 60*time.Second {
 		out := append([]ScreenDesc(nil), macScreens...)
 		macScreenMu.Unlock()
 		return out
 	}
-	if len(macScreens) == 0 && time.Since(macLastProbeTime) < 5*time.Second {
-		macScreenMu.Unlock()
-		return nil
-	}
-	macLastProbeTime = time.Now()
 	macScreenMu.Unlock()
 
-	var detected []ScreenDesc
-	for idx := 0; idx < 4; idx++ {
-		img, err := CaptureDisplay(idx)
-		if err != nil || img == nil {
-			if idx == 0 && err != nil {
-				msg := err.Error()
-				macScreenMu.Lock()
-				if macLastErrLogged != msg {
-					macLastErrLogged = msg
-					log.Printf("[MacScreen] capture failed: %s (hint: if Screen Recording is already toggled ON, click '-' to remove and '+' to re-add remote-agent in macOS Privacy & Security -> Screen Recording so TCC updates the binary signature)", msg)
-				}
-				macScreenMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/sbin/system_profiler", "SPDisplaysDataType", "-json").Output()
+	if err != nil {
+		macScreenMu.Lock()
+		cached := append([]ScreenDesc(nil), macScreens...)
+		macLastProbeTime = time.Now()
+		macScreenMu.Unlock()
+		return cached
+	}
+
+	var parsed struct {
+		SPDisplaysDataType []struct {
+			Ndrvs []struct {
+				UIRes string `json:"_spdisplays_resolution"`
+				Res   string `json:"_spdisplays_pixels"`
+				Main  string `json:"spdisplays_main"`
+			} `json:"spdisplays_ndrvs"`
+		} `json:"SPDisplaysDataType"`
+	}
+	if json.Unmarshal(out, &parsed) != nil {
+		macScreenMu.Lock()
+		cached := append([]ScreenDesc(nil), macScreens...)
+		macLastProbeTime = time.Now()
+		macScreenMu.Unlock()
+		return cached
+	}
+
+	type rawDisp struct {
+		w, h   int
+		isMain bool
+	}
+	var rawList []rawDisp
+	for _, gpu := range parsed.SPDisplaysDataType {
+		for _, drv := range gpu.Ndrvs {
+			spec := drv.UIRes
+			if spec == "" {
+				spec = drv.Res
 			}
-			break
+			m := macDisplayResRe.FindStringSubmatch(spec)
+			if len(m) != 3 {
+				continue
+			}
+			w, _ := strconv.Atoi(m[1])
+			h, _ := strconv.Atoi(m[2])
+			if w <= 0 || h <= 0 {
+				continue
+			}
+			rawList = append(rawList, rawDisp{
+				w:      w,
+				h:      h,
+				isMain: strings.EqualFold(drv.Main, "spdisplays_yes"),
+			})
 		}
-		b := img.Bounds()
+	}
+
+	// Ensure main display comes first (index 0) so logical origin (0,0) matches macOS main display
+	ordered := make([]rawDisp, 0, len(rawList))
+	for _, d := range rawList {
+		if d.isMain {
+			ordered = append(ordered, d)
+		}
+	}
+	for _, d := range rawList {
+		if !d.isMain {
+			ordered = append(ordered, d)
+		}
+	}
+
+	detected := make([]ScreenDesc, 0, len(ordered))
+	offsetX := 0
+	for i, d := range ordered {
 		detected = append(detected, ScreenDesc{
-			Index:  idx,
-			X:      0,
+			Index:  i,
+			X:      offsetX,
 			Y:      0,
-			Width:  b.Dx(),
-			Height: b.Dy(),
+			Width:  d.w,
+			Height: d.h,
 		})
+		offsetX += d.w
 	}
 
 	macScreenMu.Lock()
 	macScreens = detected
-	if len(detected) > 0 {
-		macLastErrLogged = ""
-	}
+	macLastProbeTime = time.Now()
 	macScreenMu.Unlock()
-	return detected
+	return append([]ScreenDesc(nil), detected...)
 }
 
 func CaptureDisplay(index int) (*image.RGBA, error) {

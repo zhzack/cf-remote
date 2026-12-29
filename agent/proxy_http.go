@@ -2,10 +2,14 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -25,11 +29,69 @@ type HTTPProxyResponse struct {
 	Error   string            `json:"error,omitempty"`
 }
 
+func isLinkLocalOrMetadataIP(ip net.IP) bool {
+	if ip == nil {
+		return true
+	}
+	if v4 := ip.To4(); v4 != nil {
+		ip = v4
+	}
+	return ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+}
+
+var proxyDialer = &net.Dialer{
+	Timeout:   10 * time.Second,
+	KeepAlive: 30 * time.Second,
+}
+
 var proxyHTTPClient = &http.Client{
 	Timeout: 25 * time.Second,
+	Transport: &http.Transport{
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			if ip := net.ParseIP(host); ip != nil {
+				if isLinkLocalOrMetadataIP(ip) {
+					return nil, fmt.Errorf("blocked link-local/metadata IP: %s", ip.String())
+				}
+				return proxyDialer.DialContext(ctx, network, addr)
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, fmt.Errorf("resolve %s failed: %w", host, err)
+			}
+			for _, ipAddr := range ips {
+				if isLinkLocalOrMetadataIP(ipAddr.IP) {
+					return nil, fmt.Errorf("blocked host %s resolving to link-local/metadata IP %s", host, ipAddr.IP.String())
+				}
+			}
+			return proxyDialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
+		},
+	},
 	CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		return http.ErrUseLastResponse
 	},
+}
+
+func validateProxyTargetURL(raw string) error {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("invalid target_url: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return fmt.Errorf("unsupported target_url scheme: %q", u.Scheme)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return fmt.Errorf("target_url missing host")
+	}
+	if ip := net.ParseIP(host); ip != nil && isLinkLocalOrMetadataIP(ip) {
+		return fmt.Errorf("target_url IP %s is forbidden (link-local/metadata)", ip.String())
+	}
+	return nil
 }
 
 func HandleHTTPProxyRequest(reqID string, raw json.RawMessage, sendSig func(SignalMessage)) {
@@ -43,7 +105,16 @@ func HandleHTTPProxyRequest(reqID string, raw json.RawMessage, sendSig func(Sign
 		return
 	}
 
-	base := strings.TrimRight(pReq.TargetURL, "/")
+	if err := validateProxyTargetURL(pReq.TargetURL); err != nil {
+		sendSig(SignalMessage{
+			Type:    "http_proxy_resp",
+			ReqID:   reqID,
+			Payload: mustJSON(HTTPProxyResponse{Status: 403, Error: err.Error()}),
+		})
+		return
+	}
+
+	base := strings.TrimRight(strings.TrimSpace(pReq.TargetURL), "/")
 	path := pReq.Path
 	if path == "" {
 		path = "/"

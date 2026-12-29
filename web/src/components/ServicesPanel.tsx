@@ -77,9 +77,13 @@ export const ServicesPanel: React.FC<Props> = ({ devices, preselectedDeviceId, o
 
   const handleDelete = async (s: DeviceServiceItem) => {
     if (!window.confirm(`确定删除服务映射「${s.name} (${s.domain})」吗？`)) return;
-    await fetchApi(`/api/services/${s.id}`, { method: 'DELETE' });
-    onToast('已删除服务映射');
-    await loadServices();
+    try {
+      await fetchApi(`/api/services/${s.id}`, { method: 'DELETE' });
+      onToast('已删除服务映射');
+      await loadServices();
+    } catch (e: any) {
+      onToast(e.message || '删除服务映射失败');
+    }
   };
 
   return (

@@ -15,13 +15,14 @@ import (
 )
 
 type Ticket struct {
-	Kind       string      `json:"kind"` // "agent" | "client"
+	Kind       string      `json:"kind"` // "agent" | "client" | "ssh_tcp"
 	DeviceID   string      `json:"device_id"`
 	OwnerID    string      `json:"owner_id,omitempty"`
 	UserID     string      `json:"user_id,omitempty"`
 	SessionID  string      `json:"session_id,omitempty"`
 	Name       string      `json:"name,omitempty"`
-	Mode       string      `json:"mode,omitempty"` // "full" | "terminal"
+	Mode       string      `json:"mode,omitempty"` // "full" | "terminal" | "desktop" | "tcp_p2p" | "vnc_p2p"
+	Port       int         `json:"port,omitempty"`
 	ICEServers interface{} `json:"ice_servers,omitempty"`
 	Exp        int64       `json:"exp"`
 }

@@ -324,7 +324,11 @@ export class RemoteRTCClient {
 
     let entry = this.pendingFrames.get(frameId);
     if (!entry) {
-      entry = { total, received: 0, chunks: new Array(total), w, h, ts: performance.now() };
+      const now = performance.now();
+      for (const [fid, pf] of this.pendingFrames) {
+        if (now - pf.ts > 2000) this.pendingFrames.delete(fid);
+      }
+      entry = { total, received: 0, chunks: new Array(total), w, h, ts: now };
       this.pendingFrames.set(frameId, entry);
       if (this.pendingFrames.size > 6) {
         const oldestKey = this.pendingFrames.keys().next().value;
@@ -362,41 +366,49 @@ export class RemoteRTCClient {
     } catch {}
   }
 
+  private classifyRouteFromStats(stats: RTCStatsReport): { route: ConnectionRoute; detail: string } | null {
+    let selectedPair: any = null;
+    const candidates = new Map<string, any>();
+    stats.forEach((report: any) => {
+      if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
+        candidates.set(report.id, report);
+      }
+      if (report.type === 'candidate-pair' && (report.selected || report.state === 'succeeded')) {
+        if (!selectedPair || report.selected) selectedPair = report;
+      }
+    });
+    if (!selectedPair) return null;
+    const local = candidates.get(selectedPair.localCandidateId);
+    const remote = candidates.get(selectedPair.remoteCandidateId);
+    const isRelay = local?.candidateType === 'relay' || remote?.candidateType === 'relay';
+    if (isRelay) {
+      return { route: 'turn', detail: '国内 ECS TURN 加密中继' };
+    }
+    const isLAN =
+      local?.candidateType === 'host' &&
+      remote?.candidateType === 'host' &&
+      (isPrivateIPv4(remote?.address || remote?.ip) || isPrivateIPv4(local?.address || local?.ip));
+    if (isLAN) {
+      return { route: 'lan', detail: '局域网高速直连' };
+    }
+    return { route: 'p2p', detail: 'WebRTC P2P 直连' };
+  }
+
   private async detectRouteType() {
     if (!this.pc) return;
     try {
       const stats = await this.pc.getStats();
-      let selectedPair: any = null;
-      const candidates = new Map<string, any>();
-      stats.forEach((report: any) => {
-        if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
-          candidates.set(report.id, report);
+      const detected = this.classifyRouteFromStats(stats);
+      if (detected) {
+        if (detected.route !== this.currentStats.route) {
+          this.updateRoute(detected.route, detected.detail);
         }
-        if (report.type === 'candidate-pair' && (report.selected || report.state === 'succeeded')) {
-          if (!selectedPair || report.selected) selectedPair = report;
-        }
-      });
-      if (selectedPair) {
-        const local = candidates.get(selectedPair.localCandidateId);
-        const remote = candidates.get(selectedPair.remoteCandidateId);
-        const isRelay = local?.candidateType === 'relay' || remote?.candidateType === 'relay';
-        if (isRelay) {
-          this.updateRoute('turn', '国内 ECS TURN 加密中继');
-          return;
-        }
-        const isLAN =
-          local?.candidateType === 'host' &&
-          remote?.candidateType === 'host' &&
-          (isPrivateIPv4(remote?.address || remote?.ip) || isPrivateIPv4(local?.address || local?.ip));
-        if (isLAN) {
-          this.updateRoute('lan', '局域网高速直连');
-          return;
-        }
-        this.updateRoute('p2p', 'WebRTC P2P 直连');
         return;
       }
     } catch {}
-    this.updateRoute('p2p', 'WebRTC 已连接');
+    if (this.currentStats.route !== 'p2p') {
+      this.updateRoute('p2p', 'WebRTC 已连接');
+    }
   }
 
   private updateRoute(route: ConnectionRoute, detail?: string) {
@@ -424,6 +436,13 @@ export class RemoteRTCClient {
     const dtSec = Math.max(0.25, (now - this.lastStatsTs) / 1000);
     this.lastStatsTs = now;
 
+    // Sweep expired incomplete JPEG frames older than 2000ms
+    for (const [fid, pf] of this.pendingFrames) {
+      if (now - pf.ts > 2000) {
+        this.pendingFrames.delete(fid);
+      }
+    }
+
     let rtpBytesDelta = 0;
     let rtpBytesTotal = 0;
     let rtpFps = 0;
@@ -449,8 +468,11 @@ export class RemoteRTCClient {
             this.currentStats.rttMs = Math.max(1, Math.round(r.currentRoundTripTime * 1000));
           }
         });
+        const detected = this.classifyRouteFromStats(stats);
+        if (detected && detected.route !== this.currentStats.route) {
+          this.updateRoute(detected.route, detected.detail);
+        }
       } catch {}
-      this.detectRouteType();
     }
 
     const dcDelta = this.dcBytesAcc;

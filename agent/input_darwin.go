@@ -3,30 +3,22 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
-	"regexp"
-	"strconv"
 	"strings"
 	"sync"
-	"time"
 )
 
 var (
-	macLogicalMu   sync.Mutex
-	macLogicalW    int
-	macLogicalH    int
-	macLogicalAt   time.Time
+	macInputMu     sync.Mutex
 	macCliclickBin string
 	macCliclickSet bool
-	macResRe       = regexp.MustCompile(`(\d+)\s*x\s*(\d+)`)
 )
 
 func findCliclick() string {
-	macLogicalMu.Lock()
-	defer macLogicalMu.Unlock()
+	macInputMu.Lock()
+	defer macInputMu.Unlock()
 	if macCliclickSet {
 		return macCliclickBin
 	}
@@ -44,68 +36,29 @@ func findCliclick() string {
 	return ""
 }
 
-// getMacLogicalBounds reads display logical resolution via system_profiler (zero AppleEvents/Finder TCC prompts!).
-func getMacLogicalBounds() (int, int) {
-	macLogicalMu.Lock()
-	if macLogicalW > 0 && macLogicalH > 0 && time.Since(macLogicalAt) < 60*time.Second {
-		w, h := macLogicalW, macLogicalH
-		macLogicalMu.Unlock()
-		return w, h
-	}
-	macLogicalMu.Unlock()
-
-	out, err := exec.Command("/usr/sbin/system_profiler", "SPDisplaysDataType", "-json").Output()
-	if err == nil {
-		var parsed struct {
-			SPDisplaysDataType []struct {
-				Ndrvs []struct {
-					UIRes string `json:"_spdisplays_resolution"`
-					Res   string `json:"_spdisplays_pixels"`
-				} `json:"spdisplays_ndrvs"`
-			} `json:"SPDisplaysDataType"`
-		}
-		if json.Unmarshal(out, &parsed) == nil {
-			for _, gpu := range parsed.SPDisplaysDataType {
-				for _, drv := range gpu.Ndrvs {
-					raw := drv.UIRes
-					if raw == "" {
-						raw = drv.Res
-					}
-					if m := macResRe.FindStringSubmatch(raw); len(m) == 3 {
-						w, _ := strconv.Atoi(m[1])
-						h, _ := strconv.Atoi(m[2])
-						if w > 0 && h > 0 {
-							macLogicalMu.Lock()
-							macLogicalW = w
-							macLogicalH = h
-							macLogicalAt = time.Now()
-							macLogicalMu.Unlock()
-							return w, h
-						}
-					}
-				}
-			}
-		}
-	}
-	return 0, 0
-}
-
 func resolveMacPoint(displayIdx int, nx, ny float64) (int, int) {
-	w, h := getMacLogicalBounds()
-	if w <= 0 || h <= 0 {
-		screens := ListDisplays()
-		w, h = 1920, 1080
-		if len(screens) > 0 {
-			if displayIdx < 0 || displayIdx >= len(screens) {
-				displayIdx = 0
-			}
-			w = screens[displayIdx].Width
-			h = screens[displayIdx].Height
-		}
+	if nx < 0 {
+		nx = 0
+	} else if nx > 1 {
+		nx = 1
 	}
-	x := int(nx * float64(w))
-	y := int(ny * float64(h))
-	return x, y
+	if ny < 0 {
+		ny = 0
+	} else if ny > 1 {
+		ny = 1
+	}
+
+	screens := ListDisplays()
+	if len(screens) > 0 {
+		if displayIdx < 0 || displayIdx >= len(screens) {
+			displayIdx = 0
+		}
+		sc := screens[displayIdx]
+		x := sc.X + int(nx*float64(sc.Width))
+		y := sc.Y + int(ny*float64(sc.Height))
+		return x, y
+	}
+	return int(nx * 1920.0), int(ny * 1080.0)
 }
 
 func InjectMouseMove(displayIdx int, nx, ny float64) {

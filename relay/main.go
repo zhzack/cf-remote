@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"flag"
 	"io"
@@ -68,22 +69,31 @@ func main() {
 	turnMinPort := flag.Int("turn-min-port", envIntOrDefault("TURN_MIN_PORT", 49152), "TURN relay min UDP port")
 	turnMaxPort := flag.Int("turn-max-port", envIntOrDefault("TURN_MAX_PORT", 49352), "TURN relay max UDP port")
 	dlDir := flag.String("dl-dir", envOrDefault("DOWNLOAD_DIR", "/opt/remote-relay/downloads"), "Cached release binaries directory")
+	pfStateFile := flag.String("pf-state-file", envOrDefault("PORT_FORWARDS_FILE", "/opt/remote-relay/port_forwards.json"), "Persisted port-forward rules JSON file")
 	githubRepo := flag.String("github-repo", envOrDefault("GITHUB_REPO", "zhzack/cf-remote"), "GitHub repo for binary release sync")
 	frpPort := flag.Int("frp-port", envIntOrDefault("FRP_BIND_PORT", 7000), "Embedded native frps bind port (0 to disable)")
-	frpToken := flag.String("frp-token", envOrDefault("FRP_AUTH_TOKEN", ""), "Embedded native frps auth.token (defaults to RELAY_SECRET)")
+	frpToken := flag.String("frp-token", envOrDefault("FRP_AUTH_TOKEN", ""), "Embedded native frps auth.token (must be explicitly set to enable frps)")
 	frpAdminPort := flag.Int("frp-admin-port", envIntOrDefault("FRP_ADMIN_PORT", 17500), "Embedded frps localhost-only internal API port")
 	flag.Parse()
 
+	if strings.TrimSpace(*publicIP) != "" {
+		rs := strings.TrimSpace(*relaySecret)
+		ts := strings.TrimSpace(*turnSecret)
+		if rs == "" || strings.HasPrefix(rs, "rc_dev_") {
+			log.Fatalf("[Security] Refusing to start in production (PUBLIC_IP=%s) with empty or default RELAY_SECRET", *publicIP)
+		}
+		if ts == "" || strings.HasPrefix(ts, "rc_dev_") {
+			log.Fatalf("[Security] Refusing to start in production (PUBLIC_IP=%s) with empty or default TURN_SECRET", *publicIP)
+		}
+	}
+
 	hub := NewHub()
-	pfMgr := NewPortForwardManager(hub)
+	pfMgr := NewPortForwardManager(hub, *pfStateFile)
 	relCache := NewReleaseCache(*dlDir, *githubRepo)
 
 	var frpsSrv *EmbeddedFRPS
-	if *frpPort > 0 {
-		tok := strings.TrimSpace(*frpToken)
-		if tok == "" {
-			tok = *relaySecret
-		}
+	tok := strings.TrimSpace(*frpToken)
+	if *frpPort > 0 && tok != "" {
 		srv, err := StartEmbeddedFRPS(EmbeddedFRPSConfig{
 			BindPort:  *frpPort,
 			AuthToken: tok,
@@ -94,8 +104,10 @@ func main() {
 		} else {
 			frpsSrv = srv
 		}
-	} else {
+	} else if *frpPort <= 0 {
 		log.Printf("[FRPS] Embedded frps disabled (FRP_BIND_PORT=0)")
+	} else {
+		log.Printf("[FRPS] Embedded frps disabled (FRP_AUTH_TOKEN not explicitly set)")
 	}
 
 	var turnCloser interface{ Close() error }
@@ -118,9 +130,24 @@ func main() {
 	}
 
 	requireInternal := func(w http.ResponseWriter, r *http.Request) bool {
-		if r.Header.Get("X-Relay-Secret") != *relaySecret {
+		got := r.Header.Get("X-Relay-Secret")
+		if len(got) == 0 || subtle.ConstantTimeCompare([]byte(got), []byte(*relaySecret)) != 1 {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return false
+		}
+		return true
+	}
+
+	requireInternalPost := func(w http.ResponseWriter, r *http.Request, maxBytes int64) bool {
+		if !requireInternal(w, r) {
+			return false
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, `{"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return false
+		}
+		if maxBytes > 0 {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 		}
 		return true
 	}
@@ -148,7 +175,7 @@ func main() {
 
 	// Sync latest release binaries from GitHub Releases into local cache
 	mux.HandleFunc("/internal/sync-release", func(w http.ResponseWriter, r *http.Request) {
-		if !requireInternal(w, r) {
+		if !requireInternalPost(w, r, 4<<20) {
 			return
 		}
 		var body struct {
@@ -168,7 +195,7 @@ func main() {
 
 	// Notify all online agents to reconnect and pick up the newly activated relay node
 	mux.HandleFunc("/internal/switch-relay", func(w http.ResponseWriter, r *http.Request) {
-		if !requireInternal(w, r) {
+		if !requireInternalPost(w, r, 4<<20) {
 			return
 		}
 		notified := hub.BroadcastSwitchRelay()
@@ -178,7 +205,7 @@ func main() {
 
 	// Push OTA self-update instruction to specific or all online agents
 	mux.HandleFunc("/internal/push-update", func(w http.ResponseWriter, r *http.Request) {
-		if !requireInternal(w, r) {
+		if !requireInternalPost(w, r, 4<<20) {
 			return
 		}
 		var body struct {
@@ -201,7 +228,7 @@ func main() {
 
 	// Built-in FRP-style TCP port forwarding management
 	mux.HandleFunc("/internal/port-forwards/sync", func(w http.ResponseWriter, r *http.Request) {
-		if !requireInternal(w, r) {
+		if !requireInternalPost(w, r, 4<<20) {
 			return
 		}
 		var body struct {
@@ -255,7 +282,7 @@ func main() {
 
 	// Reverse proxy HTTP request through an online Agent to a local service
 	mux.HandleFunc("/internal/proxy-http", func(w http.ResponseWriter, r *http.Request) {
-		if !requireInternal(w, r) {
+		if !requireInternalPost(w, r, 16<<20) {
 			return
 		}
 		deviceID := r.URL.Query().Get("device_id")
@@ -263,7 +290,7 @@ func main() {
 			http.Error(w, `{"error":"missing device_id"}`, http.StatusBadRequest)
 			return
 		}
-		rawReq, err := io.ReadAll(io.LimitReader(r.Body, 16*1024*1024))
+		rawReq, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, `{"error":"read body failed"}`, http.StatusBadRequest)
 			return
@@ -280,13 +307,13 @@ func main() {
 
 	// SSH probe & SSH one-click deploy (direct ECS or LAN jump-host Agent)
 	mux.HandleFunc("/internal/ssh-probe", func(w http.ResponseWriter, r *http.Request) {
-		if !requireInternal(w, r) {
+		if !requireInternalPost(w, r, 4<<20) {
 			return
 		}
 		handleSSHProbe(w, r)
 	})
 	mux.HandleFunc("/internal/ssh-deploy", func(w http.ResponseWriter, r *http.Request) {
-		if !requireInternal(w, r) {
+		if !requireInternalPost(w, r, 4<<20) {
 			return
 		}
 		handleSSHDeploy(hub, w, r)
@@ -362,19 +389,19 @@ func main() {
 				hub.TouchAgent(agent.DeviceID)
 			case "answer", "offer", "ice", "term_out", "term_exit", "error":
 				if msg.SessionID != "" {
-					hub.ForwardToClient(msg.SessionID, msg)
+					hub.ForwardToClient(agent.DeviceID, msg.SessionID, msg)
 				}
 			case "http_proxy_resp":
 				if msg.ReqID != "" {
-					hub.HandleHTTPProxyResp(msg.ReqID, msg.Payload)
+					hub.HandleHTTPProxyResp(agent.DeviceID, msg.ReqID, msg.Payload)
 				}
 			case "ssh_tcp_data", "ssh_tcp_close":
 				if msg.ReqID != "" {
-					hub.HandleSSHTCPFromAgent(msg)
+					hub.HandleSSHTCPFromAgent(agent.DeviceID, msg)
 				}
 			case "ssh_deploy_log", "ssh_deploy_done":
 				if msg.ReqID != "" {
-					hub.HandleJumpDeployMsg(msg)
+					hub.HandleJumpDeployMsg(agent.DeviceID, msg)
 				}
 			}
 		}
@@ -472,16 +499,29 @@ func main() {
 			return
 		}
 		sshPort := 22
+		if ticket.Port > 0 {
+			sshPort = ticket.Port
+		}
 		if pStr := r.URL.Query().Get("port"); pStr != "" {
 			if n, err := strconv.Atoi(pStr); err == nil && n > 0 && n <= 65535 {
 				sshPort = n
 			}
+		}
+		if ticket.Port > 0 && sshPort != ticket.Port {
+			http.Error(w, "forbidden port", http.StatusForbidden)
+			return
 		}
 
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
 		}
+		conn.SetReadLimit(2 * 1024 * 1024)
+		_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		conn.SetPongHandler(func(string) error {
+			return conn.SetReadDeadline(time.Now().Add(90 * time.Second))
+		})
+
 		st, err := hub.OpenSSHTCPStream(ticket.DeviceID, sshPort, conn)
 		if err != nil {
 			_ = conn.WriteMessage(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseTryAgainLater, err.Error()))
@@ -493,11 +533,29 @@ func main() {
 			_ = conn.Close()
 		}()
 
+		stopPing := make(chan struct{})
+		go func() {
+			ticker := time.NewTicker(30 * time.Second)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-ticker.C:
+					if err := st.WritePing(); err != nil {
+						return
+					}
+				case <-stopPing:
+					return
+				}
+			}
+		}()
+		defer close(stopPing)
+
 		for {
 			mt, data, err := conn.ReadMessage()
 			if err != nil {
 				return
 			}
+			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 			if mt == websocket.BinaryMessage || mt == websocket.TextMessage {
 				if err := hub.SendSSHTCPToAgent(st.StreamID, ticket.DeviceID, data); err != nil {
 					return

@@ -1,19 +1,76 @@
 const encoder = new TextEncoder();
 
-function bytesToBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+export function bytesToBase64(bytes: Uint8Array): string {
+  const CHUNK_SIZE = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
+    const chunk = bytes.subarray(i, i + CHUNK_SIZE);
+    parts.push(String.fromCharCode(...chunk));
   }
-  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+  return btoa(parts.join(''));
 }
 
-function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i++) {
-    binary += String.fromCharCode(bytes[i]);
+export function bytesToBase64Url(bytes: Uint8Array): string {
+  return bytesToBase64(bytes).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+export function base64UrlToBytes(b64u: string): Uint8Array<ArrayBuffer> {
+  const b64 = b64u.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+  return base64ToBytes(padded);
+}
+
+export async function timingSafeEqualStr(a: string, b: string): Promise<boolean> {
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest('SHA-256', encoder.encode(a)),
+    crypto.subtle.digest('SHA-256', encoder.encode(b)),
+  ]);
+  const ba = new Uint8Array(da);
+  const bb = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < ba.length; i++) {
+    diff |= ba[i] ^ bb[i];
   }
-  return btoa(binary);
+  return diff === 0 && a.length === b.length;
+}
+
+export async function signServiceCookie(serviceId: string, accessPassword: string, secret: string): Promise<string> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(secret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, encoder.encode(`cf-remote-svc-v1:${serviceId}:${accessPassword}`));
+  return bytesToBase64Url(new Uint8Array(sig));
+}
+
+export async function verifyServiceCookie(
+  cookieVal: string | undefined,
+  serviceId: string,
+  accessPassword: string,
+  secret: string
+): Promise<boolean> {
+  if (!cookieVal || !accessPassword || !secret) return false;
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      encoder.encode(secret),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlToBytes(cookieVal);
+    return await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      encoder.encode(`cf-remote-svc-v1:${serviceId}:${accessPassword}`)
+    );
+  } catch {
+    return false;
+  }
 }
 
 export async function sha256Hex(input: string): Promise<string> {
@@ -69,7 +126,7 @@ export async function buildICEServers(
   turnHost: string | undefined,
   turnPort: string | undefined,
   turnSecret: string | undefined,
-  ttlSeconds = 3600
+  ttlSeconds = 24 * 3600
 ): Promise<ICEServerConfig[]> {
   const servers: ICEServerConfig[] = [];
 
@@ -106,7 +163,7 @@ export async function buildICEServers(
   return servers;
 }
 
-function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
+export function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
   const bin = atob(b64);
   const buf = new ArrayBuffer(bin.length);
   const out = new Uint8Array(buf);
@@ -128,8 +185,7 @@ export async function encryptVaultJson(obj: unknown, secret: string): Promise<st
   return `v1:${bytesToBase64(iv)}:${bytesToBase64(ct)}`;
 }
 
-export async function decryptVaultJson<T = Record<string, unknown>>(enc: string | null | undefined, secret: string): Promise<T | null> {
-  if (!enc || !enc.startsWith('v1:')) return null;
+async function decryptVaultWithSecret<T>(enc: string, secret: string): Promise<T | null> {
   try {
     const parts = enc.split(':');
     if (parts.length !== 3) return null;
@@ -141,4 +197,18 @@ export async function decryptVaultJson<T = Record<string, unknown>>(enc: string 
   } catch {
     return null;
   }
+}
+
+export async function decryptVaultJson<T = Record<string, unknown>>(
+  enc: string | null | undefined,
+  secret: string,
+  fallbackSecret?: string
+): Promise<T | null> {
+  if (!enc || !enc.startsWith('v1:')) return null;
+  const primary = await decryptVaultWithSecret<T>(enc, secret);
+  if (primary !== null) return primary;
+  if (fallbackSecret && fallbackSecret !== secret) {
+    return decryptVaultWithSecret<T>(enc, fallbackSecret);
+  }
+  return null;
 }

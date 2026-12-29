@@ -21,5 +21,15 @@ export default defineConfig({
     target: 'esnext',
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = id.replace(/\\/g, '/');
+          if (normalized.includes('/node_modules/@novnc/novnc/')) return 'novnc';
+          if (normalized.includes('/node_modules/@xterm/')) return 'xterm';
+          if (normalized.includes('/node_modules/lucide-react/')) return 'lucide';
+        },
+      },
+    },
   },
 });

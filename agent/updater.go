@@ -1,6 +1,10 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -17,11 +21,29 @@ import (
 )
 
 var (
-	otaMu           sync.Mutex
-	otaInFlight     bool
-	otaDirectDLBase string
-	otaBusyChecker  func() bool
+	otaMu            sync.Mutex
+	otaInFlight      bool
+	otaDirectDLBase  string
+	otaBusyChecker   func() bool
+	otaForceCh       = make(chan struct{}, 1)
+	activeConfigPath string
 )
+
+func SetActiveConfigPath(p string) {
+	otaMu.Lock()
+	activeConfigPath = strings.TrimSpace(p)
+	otaMu.Unlock()
+}
+
+func getActiveConfigPath() string {
+	otaMu.Lock()
+	p := activeConfigPath
+	otaMu.Unlock()
+	if p != "" {
+		return p
+	}
+	return defaultConfigPath()
+}
 
 func SetOTADirectDLBase(base string) {
 	otaMu.Lock()
@@ -78,6 +100,69 @@ func agentDownloadAssetName() string {
 	return fmt.Sprintf("remote-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
 }
 
+func parseAgentChecksums(data []byte) map[string]string {
+	hashes := make(map[string]string)
+	sc := bufio.NewScanner(bytes.NewReader(data))
+	for sc.Scan() {
+		fields := strings.Fields(sc.Text())
+		if len(fields) < 2 {
+			continue
+		}
+		sum := strings.ToLower(strings.TrimSpace(fields[0]))
+		if len(sum) != 64 {
+			continue
+		}
+		if _, err := hex.DecodeString(sum); err != nil {
+			continue
+		}
+		name := filepath.Base(strings.TrimPrefix(strings.TrimSpace(fields[1]), "*"))
+		if name != "" {
+			hashes[name] = sum
+		}
+	}
+	return hashes
+}
+
+func fetchHTTPSChecksums(controlURL, targetVersion string) (map[string]string, error) {
+	if !strings.HasPrefix(strings.ToLower(controlURL), "https://") {
+		return nil, fmt.Errorf("control URL %q is not HTTPS", controlURL)
+	}
+	client := &http.Client{Timeout: 20 * time.Second}
+	urls := []string{
+		fmt.Sprintf("%s/dl-gh/v%s/checksums.txt", controlURL, targetVersion),
+		fmt.Sprintf("%s/dl/checksums.txt", controlURL),
+	}
+	var lastErr error
+	for _, u := range urls {
+		req, err := http.NewRequest("GET", u, nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-agent/"+AgentVersion+")")
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK || readErr != nil {
+			lastErr = fmt.Errorf("HTTP %d from %s (err=%v)", resp.StatusCode, u, readErr)
+			continue
+		}
+		parsed := parseAgentChecksums(body)
+		if len(parsed) > 0 {
+			return parsed, nil
+		}
+		lastErr = fmt.Errorf("no valid checksums in %s", u)
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("unable to fetch checksums.txt")
+	}
+	return nil, lastErr
+}
+
 // StartAutoOTAUpdater checks for newer releases automatically (90s after start and every 2 hours)
 // so offline/reconnected devices catch up automatically even if they missed a live server push.
 func StartAutoOTAUpdater(controlURL string, stopCh <-chan struct{}) {
@@ -90,14 +175,14 @@ func StartAutoOTAUpdater(controlURL string, stopCh <-chan struct{}) {
 		case <-stopCh:
 			return
 		}
-		CheckAndApplyOTA(controlURL, "", "", false)
+		CheckAndApplyOTA(controlURL, "", "", false, stopCh)
 
 		ticker := time.NewTicker(2 * time.Hour)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				CheckAndApplyOTA(controlURL, "", "", false)
+				CheckAndApplyOTA(controlURL, "", "", false, stopCh)
 			case <-stopCh:
 				return
 			}
@@ -105,7 +190,7 @@ func StartAutoOTAUpdater(controlURL string, stopCh <-chan struct{}) {
 	}()
 }
 
-func downloadAndVerifyAgentBinary(urlStr, tmpPath, expectedMinVer string, directNoProxy, force bool) (string, error) {
+func downloadAndVerifyAgentBinary(urlStr, tmpPath, expectedMinVer, expectedSHA256 string, directNoProxy, force bool) (string, error) {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	if directNoProxy {
 		tr.Proxy = nil
@@ -136,11 +221,19 @@ func downloadAndVerifyAgentBinary(urlStr, tmpPath, expectedMinVer string, direct
 	if err != nil {
 		return "", err
 	}
-	written, copyErr := io.Copy(out, resp.Body)
+	hasher := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(out, hasher), resp.Body)
 	closeErr := out.Close()
 	if copyErr != nil || closeErr != nil || written < 3*1024*1024 {
 		_ = os.Remove(tmpPath)
 		return "", fmt.Errorf("incomplete binary (bytes=%d err=%v)", written, copyErr)
+	}
+
+	// Verify SHA-256 BEFORE executing the downloaded binary
+	gotSHA := hex.EncodeToString(hasher.Sum(nil))
+	if expectedSHA256 != "" && gotSHA != strings.ToLower(strings.TrimSpace(expectedSHA256)) {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("SHA-256 mismatch (got %s, want %s)", gotSHA, expectedSHA256)
 	}
 
 	verCmd := exec.Command(tmpPath, "version")
@@ -163,16 +256,30 @@ func downloadAndVerifyAgentBinary(urlStr, tmpPath, expectedMinVer string, direct
 }
 
 // CheckAndApplyOTA downloads a newer remote-agent binary (preferring 40 Mbps domestic direct ECS),
-// verifies it, waits only if active remote control sessions are currently running (idle = immediate swap!),
-// preserves macOS local certificate signature, swaps atomically, and restarts cleanly.
-func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool) {
+// verifies its SHA-256 against HTTPS checksums.txt, waits only if active remote control sessions are
+// currently running (idle = immediate swap!), preserves macOS local certificate signature, swaps atomically,
+// and restarts cleanly.
+func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool, stopCh <-chan struct{}) {
 	otaMu.Lock()
 	if otaInFlight {
 		otaMu.Unlock()
+		if force {
+			// Preempt any staged OTA currently waiting for idle state
+			select {
+			case otaForceCh <- struct{}{}:
+				log.Printf("[OTA] Preempting staged idle-wait OTA due to force=true push")
+			default:
+			}
+		}
 		return
 	}
 	otaInFlight = true
 	savedDirect := otaDirectDLBase
+	// Drain any stale force signal before starting
+	select {
+	case <-otaForceCh:
+	default:
+	}
 	otaMu.Unlock()
 	defer func() {
 		otaMu.Lock()
@@ -191,7 +298,11 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 
 	if targetVersion == "" {
 		client := &http.Client{Timeout: 12 * time.Second}
-		req, _ := http.NewRequest("GET", controlURL+"/api/devices/latest-version", nil)
+		req, err := http.NewRequest("GET", controlURL+"/api/devices/latest-version", nil)
+		if err != nil {
+			log.Printf("[OTA] Build version check request failed: %v", err)
+			return
+		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-agent/"+AgentVersion+")")
 		resp, err := client.Do(req)
 		if err != nil {
@@ -219,9 +330,30 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 		log.Printf("[OTA] Cannot locate executable: %v", err)
 		return
 	}
+	if resolved, rErr := filepath.EvalSymlinks(exePath); rErr == nil {
+		exePath = resolved
+	}
 	exePath, _ = filepath.Abs(exePath)
 	asset := agentDownloadAssetName()
 	tmpPath := exePath + ".ota.new"
+
+	// Fetch authoritative SHA-256 checksums strictly over HTTPS before downloading/running any binary
+	expectedSHA := ""
+	if strings.HasPrefix(strings.ToLower(controlURL), "https://") {
+		checksums, csErr := fetchHTTPSChecksums(controlURL, targetVersion)
+		if csErr != nil {
+			log.Printf("[OTA] Aborting update to v%s: mandatory HTTPS checksums.txt fetch failed (%v)", targetVersion, csErr)
+			return
+		}
+		expectedSHA = checksums[asset]
+		if expectedSHA == "" {
+			log.Printf("[OTA] Aborting update to v%s: asset %s missing from HTTPS checksums.txt", targetVersion, asset)
+			return
+		}
+		log.Printf("[OTA] Loaded HTTPS SHA-256 for %s (v%s): %s...", asset, targetVersion, expectedSHA[:12])
+	} else {
+		log.Printf("[OTA] Warning: non-HTTPS controlURL %s; skipping HTTPS checksum enforcement", controlURL)
+	}
 
 	type dlCandidate struct {
 		url           string
@@ -250,25 +382,35 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 	var dlErr error
 	for _, cand := range candidates {
 		log.Printf("[OTA] Downloading v%s -> v%s via %s (%s) ...", AgentVersion, targetVersion, cand.label, cand.url)
-		gotVer, dlErr = downloadAndVerifyAgentBinary(cand.url, tmpPath, targetVersion, cand.directNoProxy, force)
+		gotVer, dlErr = downloadAndVerifyAgentBinary(cand.url, tmpPath, targetVersion, expectedSHA, cand.directNoProxy, force)
 		if dlErr == nil {
-			log.Printf("[OTA] Verified v%s via %s!", gotVer, cand.label)
+			log.Printf("[OTA] Verified v%s (SHA-256 OK) via %s!", gotVer, cand.label)
 			break
 		}
 		log.Printf("[OTA] Candidate %s failed (%v), trying next source...", cand.label, dlErr)
 	}
 	if dlErr != nil {
+		_ = os.Remove(tmpPath)
 		log.Printf("[OTA] All download sources failed for v%s: %v", targetVersion, dlErr)
 		return
 	}
 
 	// Idle-aware apply: if nobody is actively controlling this device, apply IMMEDIATELY;
-	// if active desktop/SSH/VNC/RDP sessions exist, keep binary staged and swap the moment all sessions close.
+	// if active desktop/SSH/VNC/RDP sessions exist, keep binary staged and swap once idle or preempted by force=true.
 	if !force && isAgentBusy() {
 		log.Printf("[OTA] v%s is staged and verified; device is currently in use — will apply automatically once idle...", gotVer)
 		waitStart := time.Now()
 		for isAgentBusy() {
-			time.Sleep(3 * time.Second)
+			select {
+			case <-stopCh:
+				_ = os.Remove(tmpPath)
+				log.Printf("[OTA] Shutdown requested while waiting for idle; aborting staged v%s swap", gotVer)
+				return
+			case <-otaForceCh:
+				log.Printf("[OTA] Force preemption received — applying staged v%s immediately!", gotVer)
+				goto applyNow
+			case <-time.After(3 * time.Second):
+			}
 			if time.Since(waitStart) > 6*time.Hour {
 				log.Printf("[OTA] Waited 6h for idle state, applying staged v%s now", gotVer)
 				break
@@ -277,8 +419,10 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 		log.Printf("[OTA] Device is now idle — applying staged v%s immediately!", gotVer)
 	}
 
+applyNow:
 	if runtime.GOOS == "windows" {
 		if err := applyWindowsOTA(exePath, tmpPath); err != nil {
+			_ = os.Remove(tmpPath)
 			log.Printf("[OTA] Windows swap failed: %v", err)
 			return
 		}
@@ -295,10 +439,11 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 			strings.Contains(string(out), "CFRemote Local Signer") {
 			if sOut, sErr := exec.Command("codesign", "--force", "--sign", "CFRemote Local Signer",
 				"--identifier", "xyz.b1uegrey.cf-remote-agent", tmpPath).CombinedOutput(); sErr != nil {
-				log.Printf("[OTA] Persistent cert signing note: %v (%s)", sErr, strings.TrimSpace(string(sOut)))
-			} else {
-				log.Printf("[OTA] Signed new macOS binary with persistent CFRemote Local Signer")
+				_ = os.Remove(tmpPath)
+				log.Printf("[OTA] Aborting macOS swap: persistent cert signing failed (%v: %s) — keeping existing signed binary to preserve Screen Recording TCC", sErr, strings.TrimSpace(string(sOut)))
+				return
 			}
+			log.Printf("[OTA] Signed new macOS binary with persistent CFRemote Local Signer")
 		} else {
 			_ = exec.Command("codesign", "--force", "--sign", "-",
 				"--identifier", "xyz.b1uegrey.cf-remote-agent", tmpPath).Run()
@@ -315,13 +460,28 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 	os.Exit(0)
 }
 
+func escapePowerShellSingleQuoted(s string) string {
+	return strings.ReplaceAll(s, "'", "''")
+}
+
+func escapeVBSDoubleQuoted(s string) string {
+	return strings.ReplaceAll(s, `"`, `""`)
+}
+
 func applyWindowsOTA(exePath, tmpPath string) error {
 	pid := os.Getpid()
 	vbsPath := filepath.Join(filepath.Dir(exePath), "start-agent.vbs")
-	cfgPath := defaultConfigPath()
-	// Ensure silent VBS launcher exists
-	vbs := fmt.Sprintf("CreateObject(\"WScript.Shell\").Run \"\"\"%s\"\" -config \"\"%s\"\"\", 0, False\r\n", exePath, cfgPath)
+	cfgPath := getActiveConfigPath()
+
+	// Ensure silent VBS launcher exists with proper VBS quote escaping and active -config path
+	exeVBS := escapeVBSDoubleQuoted(exePath)
+	cfgVBS := escapeVBSDoubleQuoted(cfgPath)
+	vbs := fmt.Sprintf("CreateObject(\"WScript.Shell\").Run \"\"\"%s\"\" -config \"\"%s\"\"\", 0, False\r\n", exeVBS, cfgVBS)
 	_ = os.WriteFile(vbsPath, []byte(vbs), 0o644)
+
+	psTmp := escapePowerShellSingleQuoted(tmpPath)
+	psExe := escapePowerShellSingleQuoted(exePath)
+	psVbs := escapePowerShellSingleQuoted(vbsPath)
 
 	ps := fmt.Sprintf(`
 $pidToWait = %d
@@ -329,9 +489,18 @@ for ($i = 0; $i -lt 30; $i++) {
   if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }
   Start-Sleep -Milliseconds 300
 }
-Move-Item -Force -Path '%s' -Destination '%s'
-Start-Process -FilePath 'wscript.exe' -ArgumentList '"%s"' -WindowStyle Hidden
-`, pid, tmpPath, exePath, vbsPath)
+$moved = $false
+for ($r = 0; $r -lt 5; $r++) {
+  try {
+    Move-Item -Force -Path '%s' -Destination '%s' -ErrorAction Stop
+    $moved = $true
+    break
+  } catch {
+    Start-Sleep -Milliseconds 500
+  }
+}
+Start-Process -FilePath 'wscript.exe' -ArgumentList ('"' + '%s' + '"') -WindowStyle Hidden
+`, pid, psTmp, psExe, psVbs)
 
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", ps)
 	setHiddenProcAttr(cmd)

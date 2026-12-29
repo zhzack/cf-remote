@@ -15,7 +15,11 @@ CREATE TABLE IF NOT EXISTS devices (
     lan_port INTEGER DEFAULT 0,
     ssh_port INTEGER DEFAULT 22,
     has_display INTEGER DEFAULT 1,
+    has_vnc INTEGER DEFAULT 0,
+    has_rdp INTEGER DEFAULT 0,
     has_ffmpeg INTEGER DEFAULT 0,
+    vnc_creds_enc TEXT DEFAULT '',
+    ssh_creds_enc TEXT DEFAULT '',
     screens_json TEXT DEFAULT '[]',
     agent_version TEXT DEFAULT '',
     last_seen_at INTEGER DEFAULT 0,
@@ -36,6 +40,8 @@ CREATE TABLE IF NOT EXISTS pairing_codes (
     created_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_pairing_expires ON pairing_codes(expires_at);
+
 CREATE TABLE IF NOT EXISTS relay_nodes (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -52,6 +58,8 @@ CREATE TABLE IF NOT EXISTS relay_nodes (
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 );
+
+CREATE INDEX IF NOT EXISTS idx_relay_nodes_user ON relay_nodes(user_id);
 
 CREATE TABLE IF NOT EXISTS device_services (
     id TEXT PRIMARY KEY,
@@ -72,10 +80,27 @@ CREATE TABLE IF NOT EXISTS device_services (
 CREATE INDEX IF NOT EXISTS idx_services_device ON device_services(device_id);
 CREATE INDEX IF NOT EXISTS idx_services_user ON device_services(user_id);
 
+CREATE TABLE IF NOT EXISTS device_port_forwards (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    local_host TEXT DEFAULT '127.0.0.1',
+    local_port INTEGER NOT NULL,
+    remote_port INTEGER UNIQUE NOT NULL,
+    enabled INTEGER DEFAULT 1,
+    remark TEXT DEFAULT '',
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_forwards_user ON device_port_forwards(user_id);
+CREATE INDEX IF NOT EXISTS idx_forwards_device ON device_port_forwards(device_id);
+
 CREATE TABLE IF NOT EXISTS user_settings (
     user_id TEXT PRIMARY KEY,
     webhook_url TEXT DEFAULT '',
-    webhook_events TEXT DEFAULT '["pair","connect","ssh_deploy"]',
+    webhook_events TEXT DEFAULT '["pair","connect","ssh_deploy","relay_switch"]',
     updated_at INTEGER NOT NULL
 );
 

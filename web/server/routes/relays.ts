@@ -1,11 +1,58 @@
 import { Hono } from 'hono';
 import { Env, UserSession, RelayNodeRow } from '../types';
 import { requireAuth } from '../auth';
-import { randomHex } from '../crypto';
+import { randomHex, timingSafeEqualStr } from '../crypto';
 import { getActiveRelayConfig } from '../relayResolver';
 import { dispatchUserWebhook } from '../webhook';
 
 export const relaysRouter = new Hono<{ Bindings: Env; Variables: { user: UserSession; token: string } }>();
+
+function isValidPublicHttpsWebhookUrl(raw: string): boolean {
+  if (!raw) return true;
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (u.protocol !== 'https:') return false;
+  const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    return false;
+  }
+  // Reject IPv4 loopback, private, link-local, unspecified, or numeric/hex obfuscated IPs
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) return false;
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (ipv4) {
+    const [a, b] = [parseInt(ipv4[1], 10), parseInt(ipv4[2], 10)];
+    if (a === 0 || a === 10 || a === 127) return false;
+    if (a === 169 && b === 254) return false;
+    if (a === 172 && b >= 16 && b <= 31) return false;
+    if (a === 192 && b === 168) return false;
+    if (a === 100 && b >= 64 && b <= 127) return false;
+  }
+  // Reject IPv6 loopback, unspecified, link-local, ULA, and IPv4-mapped addresses
+  if (host.includes(':')) {
+    if (
+      host === '::1' ||
+      host === '::' ||
+      /^0+:0+:0+:0+:0+:0+:0+:[01]$/.test(host) ||
+      host.startsWith('fe80:') ||
+      host.startsWith('fc') ||
+      host.startsWith('fd') ||
+      host.startsWith('::ffff:')
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
 
 async function ensureDefaultNodeSeeded(env: Env, userId: string) {
   const existing = await env.DB.prepare('SELECT COUNT(*) as cnt FROM relay_nodes').first<{ cnt: number }>();
@@ -58,12 +105,17 @@ async function probeRelayHealth(httpUrl: string): Promise<{ ok: boolean; latency
   }
 }
 
-// 1. List all ECS relay nodes with live health checks + CF DO emergency status
+// 1. List ECS relay nodes (user's own nodes, or all nodes for admin) with live health checks + CF DO emergency status
 relaysRouter.get('/', requireAuth, async (c) => {
   const user = c.get('user');
+  const isAdmin = user.role === 'admin';
   await ensureDefaultNodeSeeded(c.env, user.id);
 
-  const rows = await c.env.DB.prepare('SELECT * FROM relay_nodes ORDER BY is_active DESC, created_at ASC').all<RelayNodeRow>();
+  const rows = isAdmin
+    ? await c.env.DB.prepare('SELECT * FROM relay_nodes ORDER BY is_active DESC, created_at ASC').all<RelayNodeRow>()
+    : await c.env.DB.prepare('SELECT * FROM relay_nodes WHERE user_id = ? ORDER BY is_active DESC, created_at ASC')
+        .bind(user.id)
+        .all<RelayNodeRow>();
   const origin = new URL(c.req.url).origin;
 
   const nodes = await Promise.all(
@@ -80,7 +132,7 @@ relaysRouter.get('/', requireAuth, async (c) => {
         enabled: r.enabled === 1,
         remark: r.remark || '',
         health,
-        bootstrap_cmd: `curl -fsSL "${origin}/install-relay.sh?relay_secret=${encodeURIComponent(r.relay_secret)}&turn_secret=${encodeURIComponent(r.turn_secret)}&public_ip=${encodeURIComponent(r.turn_host || '')}&turn_port=${r.turn_port}" | sudo bash`,
+        bootstrap_cmd: `curl -fsSL "${origin}/install-relay.sh?relay_secret=***&turn_secret=***&public_ip=${encodeURIComponent(r.turn_host || '')}&turn_port=${r.turn_port}" | sudo bash`,
         created_at: r.created_at,
       };
     })
@@ -139,16 +191,24 @@ relaysRouter.post('/', requireAuth, async (c) => {
 // 3. Activate a relay node & trigger hot-migration of all online agents
 relaysRouter.post('/:id/activate', requireAuth, async (c) => {
   const user = c.get('user');
+  const isAdmin = user.role === 'admin';
   const id = c.req.param('id');
 
   const target = await c.env.DB.prepare('SELECT * FROM relay_nodes WHERE id = ?').bind(id).first<RelayNodeRow>();
   if (!target) return c.json({ error: '中继节点不存在' }, 404);
+  if (!isAdmin && target.user_id !== user.id) {
+    return c.json({ error: '无权操作该中继节点' }, 403);
+  }
 
   const prev = await getActiveRelayConfig(c.env);
   const now = Date.now();
 
+  const deactivateStmt = isAdmin
+    ? c.env.DB.prepare('UPDATE relay_nodes SET is_active = 0, updated_at = ?').bind(now)
+    : c.env.DB.prepare('UPDATE relay_nodes SET is_active = 0, updated_at = ? WHERE user_id = ?').bind(now, user.id);
+
   await c.env.DB.batch([
-    c.env.DB.prepare('UPDATE relay_nodes SET is_active = 0, updated_at = ?').bind(now),
+    deactivateStmt,
     c.env.DB.prepare('UPDATE relay_nodes SET is_active = 1, enabled = 1, updated_at = ? WHERE id = ?').bind(now, id),
   ]);
 
@@ -181,10 +241,15 @@ relaysRouter.post('/:id/activate', requireAuth, async (c) => {
 
 // 4. Trigger binary cache sync from GitHub Releases on a specific ECS node
 relaysRouter.post('/:id/sync-release', requireAuth, async (c) => {
+  const user = c.get('user');
+  const isAdmin = user.role === 'admin';
   const id = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));
   const node = await c.env.DB.prepare('SELECT * FROM relay_nodes WHERE id = ?').bind(id).first<RelayNodeRow>();
   if (!node) return c.json({ error: '节点不存在' }, 404);
+  if (!isAdmin && node.user_id !== user.id) {
+    return c.json({ error: '无权操作该中继节点' }, 403);
+  }
 
   const origin = new URL(c.req.url).origin;
   try {
@@ -207,7 +272,9 @@ relaysRouter.post('/:id/sync-release', requireAuth, async (c) => {
 // 5. GitHub Actions release webhook endpoint to auto-sync active ECS cache & push OTA update to all online agents
 relaysRouter.post('/ci-sync', async (c) => {
   const active = await getActiveRelayConfig(c.env);
-  if (c.req.header('X-Sync-Secret') !== active.relaySecret) {
+  const expectedSecret = c.env.CI_SYNC_SECRET || active.relaySecret;
+  const providedSecret = c.req.header('X-Sync-Secret') || '';
+  if (!providedSecret || !expectedSecret || !(await timingSafeEqualStr(providedSecret, expectedSecret))) {
     return c.json({ error: 'unauthorized' }, 401);
   }
   const body = await c.req.json().catch(() => ({}));
@@ -247,7 +314,14 @@ relaysRouter.post('/ci-sync', async (c) => {
 
 // 6. Delete a relay node
 relaysRouter.delete('/:id', requireAuth, async (c) => {
+  const user = c.get('user');
+  const isAdmin = user.role === 'admin';
   const id = c.req.param('id');
+  const node = await c.env.DB.prepare('SELECT id, user_id FROM relay_nodes WHERE id = ?').bind(id).first<{ id: string; user_id: string }>();
+  if (!node) return c.json({ error: '节点不存在' }, 404);
+  if (!isAdmin && node.user_id !== user.id) {
+    return c.json({ error: '无权删除该中继节点' }, 403);
+  }
   await c.env.DB.prepare('DELETE FROM relay_nodes WHERE id = ?').bind(id).run();
   return c.json({ success: true });
 });
@@ -275,6 +349,9 @@ relaysRouter.put('/settings', requireAuth, async (c) => {
   const user = c.get('user');
   const body = await c.req.json().catch(() => ({}));
   const webhookUrl = String(body.webhook_url || '').trim();
+  if (!isValidPublicHttpsWebhookUrl(webhookUrl)) {
+    return c.json({ error: 'Webhook 地址必须为空或合法的公网 HTTPS URL（禁止内网/本地地址）' }, 400);
+  }
   const events = Array.isArray(body.webhook_events) ? body.webhook_events : ['pair', 'connect', 'ssh_deploy', 'relay_switch'];
 
   await c.env.DB.prepare(

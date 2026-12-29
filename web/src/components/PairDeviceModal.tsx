@@ -39,6 +39,9 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
   const [deployLogs, setDeployLogs] = useState<string[]>([]);
   const [deployStatus, setDeployStatus] = useState<'idle' | 'ok' | 'fail'>('idle');
   const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const deployAbortRef = useRef<AbortController | null>(null);
+  const pairDataRef = useRef<PairCodeResponse | null>(null);
+  pairDataRef.current = pairData;
 
   const onlineDevices = devices.filter((d) => d.online);
 
@@ -51,7 +54,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
         body: JSON.stringify({
           group_name: groupName,
           slug: customSlug.trim(),
-          service: asService,
+          service: true,
         }),
       });
       setPairData(res);
@@ -63,17 +66,26 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
   };
 
   useEffect(() => {
-    if (open && modeTab === 'oneliner') {
+    if (open && modeTab === 'oneliner' && !pairDataRef.current) {
       generateCode();
     }
     if (!open) {
+      deployAbortRef.current?.abort();
+      deployAbortRef.current = null;
       setPairData(null);
       setCopiedKey('');
       setDeployLogs([]);
       setDeployStatus('idle');
       setProbeMsg('');
     }
-  }, [open, modeTab, asService]);
+  }, [open, modeTab]);
+
+  useEffect(() => {
+    return () => {
+      deployAbortRef.current?.abort();
+      deployAbortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (logBoxRef.current) {
@@ -124,19 +136,24 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
 
   const handleSSHDeploy = async (e: React.FormEvent) => {
     e.preventDefault();
+    deployAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    deployAbortRef.current = ctrl;
+
     setDeploying(true);
     setDeployStatus('idle');
     setDeployLogs(['[Control] 正在签发一次性配对码并下发 SSH 部署任务...']);
 
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const ssoToken = sessionStorage.getItem('sso_token');
+      const ssoToken = sessionStorage.getItem('sso_token') || localStorage.getItem('cf_remote_sso_token');
       if (ssoToken) headers['Authorization'] = `Bearer ${ssoToken}`;
 
       const res = await fetch('/api/devices/ssh-deploy', {
         method: 'POST',
         credentials: 'include',
         headers,
+        signal: ctrl.signal,
         body: JSON.stringify({
           host: sshHost.trim(),
           port: sshPort,
@@ -164,7 +181,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
       let buf = '';
       while (true) {
         const { done, value } = await reader.read();
-        if (done) break;
+        if (done || ctrl.signal.aborted) break;
         buf += decoder.decode(value, { stream: true });
         const events = buf.split('\n\n');
         buf = events.pop() || '';
@@ -190,9 +207,13 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
         }
       }
     } catch (e: any) {
+      if (e?.name === 'AbortError' || ctrl.signal.aborted) return;
       setDeployLogs((prev) => [...prev, `[ERROR] ${e.message}`]);
       setDeployStatus('fail');
     } finally {
+      if (deployAbortRef.current === ctrl) {
+        deployAbortRef.current = null;
+      }
       setDeploying(false);
     }
   };

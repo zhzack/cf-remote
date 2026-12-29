@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   Maximize2,
@@ -21,7 +21,10 @@ import {
 } from 'lucide-react';
 import { ConnectTicketResponse, ScreenDesc } from '../types';
 import { ConnectionRoute, RemoteRTCClient, VideoQualityPreset, VideoStats } from '../lib/rtcClient';
-import { RemoteTerminal } from './RemoteTerminal';
+
+const RemoteTerminal = React.lazy(() =>
+  import('./RemoteTerminal').then((m) => ({ default: m.RemoteTerminal }))
+);
 
 interface Props {
   ticket: ConnectTicketResponse;
@@ -150,6 +153,8 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
   hudVisibleRef.current = hudVisible;
 
   const clientRef = useRef<RemoteRTCClient | null>(null);
+  const [rtcClient, setRtcClient] = useState<RemoteRTCClient | null>(null);
+  const suppressedKeyCodesRef = useRef<Set<string>>(new Set());
   const rootRef = useRef<HTMLDivElement | null>(null);
   const desktopPaneRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -191,15 +196,30 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
       if (e.ctrlKey && e.altKey && (e.code === 'KeyQ' || e.key.toLowerCase() === 'q')) {
         e.preventDefault();
         e.stopPropagation();
+        suppressedKeyCodesRef.current.add(e.code || 'KeyQ');
         toggleCaptureControl();
       } else if (e.ctrlKey && e.altKey && (e.code === 'KeyH' || e.key.toLowerCase() === 'h')) {
         e.preventDefault();
         e.stopPropagation();
+        suppressedKeyCodesRef.current.add(e.code || 'KeyH');
         setHudVisible((v) => !v);
       }
     };
     window.addEventListener('keydown', onGlobalKeyDown, true);
     return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
+  }, []);
+
+  // Keep fullscreen state synced with Esc and clear any pending touch long-press timer on unmount
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      if (touchStateRef.current.longPressTimer) {
+        window.clearTimeout(touchStateRef.current.longPressTimer);
+        touchStateRef.current.longPressTimer = null;
+      }
+    };
   }, []);
 
   // Track exact viewport pane dimensions so 'fit' mode never clips top/bottom and preserves pixel-accurate coordinates
@@ -283,11 +303,13 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     });
 
     clientRef.current = client;
+    setRtcClient(client);
     client.connect();
 
     return () => {
       client.close();
       clientRef.current = null;
+      setRtcClient(null);
     };
   }, [ticket]);
 
@@ -510,7 +532,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
   const sendMobileText = (e: React.FormEvent) => {
     e.preventDefault();
     if (!mobileKbText) return;
-    // ASCII text can be typed key-by-key; Unicode/Chinese uses clipboard sync + Ctrl+V!
+    // ASCII text can be typed key-by-key; Unicode/Chinese uses clipboard sync + Cmd/Ctrl+V!
     if (/^[\x20-\x7e]+$/.test(mobileKbText)) {
       for (const ch of mobileKbText) {
         clientRef.current?.sendKey('', ch, true);
@@ -518,7 +540,8 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
       }
     } else {
       clientRef.current?.sendClipboard(mobileKbText);
-      setTimeout(() => clientRef.current?.sendHotkey(['ctrl', 'v']), 120);
+      const pasteKeys = ticket.device.os === 'darwin' ? ['meta', 'v'] : ['ctrl', 'v'];
+      setTimeout(() => clientRef.current?.sendHotkey(pasteKeys), 120);
     }
     setMobileKbText('');
     setShowMobileKb(false);
@@ -526,14 +549,28 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (!controlCapturedRef.current) return;
-    if (e.ctrlKey && e.altKey && e.code === 'KeyQ') return;
+    if (
+      e.ctrlKey &&
+      e.altKey &&
+      (e.code === 'KeyQ' || e.code === 'KeyH' || e.key.toLowerCase() === 'q' || e.key.toLowerCase() === 'h')
+    ) {
+      return;
+    }
     e.preventDefault();
     clientRef.current?.sendKey(e.code, e.key, true);
   };
 
   const handleKeyUp = (e: React.KeyboardEvent) => {
     if (!controlCapturedRef.current) return;
-    if (e.ctrlKey && e.altKey && e.code === 'KeyQ') return;
+    if (
+      suppressedKeyCodesRef.current.delete(e.code) ||
+      (e.ctrlKey &&
+        e.altKey &&
+        (e.code === 'KeyQ' || e.code === 'KeyH' || e.key.toLowerCase() === 'q' || e.key.toLowerCase() === 'h'))
+    ) {
+      e.preventDefault();
+      return;
+    }
     e.preventDefault();
     clientRef.current?.sendKey(e.code, e.key, false);
   };
@@ -1290,16 +1327,32 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
                 : 'flex-1 w-full min-w-0 min-h-0 overflow-hidden'
             }
           >
-            <RemoteTerminal
-              client={clientRef.current}
-              connected={isConnected}
-              deviceId={ticket.device.id}
-              defaultSSHMode={ticket.mode === 'ssh'}
-              defaultSSHPort={ticket.device.ssh_port || 22}
-              onRegisterWriter={(writer) => {
-                termWriterRef.current = writer;
-              }}
-            />
+            {rtcClient ? (
+              <Suspense
+                fallback={
+                  <div className="w-full h-full flex items-center justify-center bg-[#080c14] text-slate-400 text-xs gap-2">
+                    <div className="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+                    <span>正在加载终端...</span>
+                  </div>
+                }
+              >
+                <RemoteTerminal
+                  client={rtcClient}
+                  connected={isConnected}
+                  deviceId={ticket.device.id}
+                  defaultSSHMode={ticket.mode === 'ssh'}
+                  defaultSSHPort={ticket.device.ssh_port || 22}
+                  onRegisterWriter={(writer) => {
+                    termWriterRef.current = writer;
+                  }}
+                />
+              </Suspense>
+            ) : (
+              <div className="w-full h-full flex items-center justify-center bg-[#080c14] text-slate-400 text-xs gap-2">
+                <div className="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+                <span>正在初始化连接...</span>
+              </div>
+            )}
           </div>
         )}
       </div>

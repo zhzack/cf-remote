@@ -19,7 +19,6 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
   const [httpUrl, setHttpUrl] = useState('');
   const [turnHost, setTurnHost] = useState('');
   const [turnPort, setTurnPort] = useState(3478);
-  const [remark, setRemark] = useState('');
   const [creating, setCreating] = useState(false);
 
   // Webhook settings
@@ -59,14 +58,12 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
           http_url: httpUrl.trim(),
           turn_host: turnHost.trim(),
           turn_port: turnPort,
-          remark: remark.trim(),
         }),
       });
       onToast('新 ECS 中继节点已添加！可复制下方初始化脚本到新服务器一键部署');
       setName('');
       setHttpUrl('');
       setTurnHost('');
-      setRemark('');
       await loadAll();
     } catch (e: any) {
       onToast(e.message || '添加失败');
@@ -109,9 +106,13 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
 
   const handleDeleteNode = async (node: RelayNodeItem) => {
     if (!window.confirm(`确定移除中继节点「${node.name}」吗？`)) return;
-    await fetchApi(`/api/relays/${node.id}`, { method: 'DELETE' });
-    onToast('已删除中继节点');
-    await loadAll();
+    try {
+      await fetchApi(`/api/relays/${node.id}`, { method: 'DELETE' });
+      onToast('已删除中继节点');
+      await loadAll();
+    } catch (e: any) {
+      onToast(e.message || '删除中继节点失败');
+    }
   };
 
   const copyCmd = async (id: string, text: string) => {
@@ -142,8 +143,12 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
   };
 
   const testWebhook = async () => {
-    await fetchApi('/api/relays/settings/test-webhook', { method: 'POST' });
-    onToast('测试事件已发送至 EdgeNet / Webhook 频道');
+    try {
+      await fetchApi('/api/relays/settings/test-webhook', { method: 'POST' });
+      onToast('测试事件已发送至 EdgeNet / Webhook 频道');
+    } catch (e: any) {
+      onToast(e.message || '发送测试事件失败');
+    }
   };
 
   return (

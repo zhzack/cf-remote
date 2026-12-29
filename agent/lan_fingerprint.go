@@ -6,10 +6,16 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
+)
+
+const (
+	maxLANProbeTargets     = 32
+	maxLANProbeConcurrency = 8
 )
 
 var (
@@ -32,10 +38,22 @@ func isLoopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func originFromControlURL(controlURL string) string {
+	s := strings.TrimSpace(controlURL)
+	if s == "" {
+		s = "https://remote.b1uegrey.xyz"
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "https://remote.b1uegrey.xyz"
+	}
+	return strings.ToLower(u.Scheme) + "://" + u.Host
+}
+
 // StartLANFingerprintServer exposes a tiny LAN-only /_rc_lan_ping endpoint so browsers
 // and ssh-proxy can verify in <200ms that they are truly on the same LAN as this exact device
 // (preventing false positives under ISP CGNAT, and bypassing HTTPS Mixed Content via loopback /_rc_lan_probe).
-func StartLANFingerprintServer(deviceID string) {
+func StartLANFingerprintServer(deviceID, controlURL string) {
 	ln, err := net.Listen("tcp4", "0.0.0.0:18799")
 	if err != nil {
 		ln, err = net.Listen("tcp4", "0.0.0.0:0")
@@ -50,10 +68,12 @@ func StartLANFingerprintServer(deviceID string) {
 		lanPortMu.Unlock()
 	}
 
+	allowedOrigin := originFromControlURL(controlURL)
 	host, _ := os.Hostname()
 	mux := http.NewServeMux()
 	setCORS := func(w http.ResponseWriter) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Origin", allowedOrigin)
+		w.Header().Set("Vary", "Origin")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "*")
 		w.Header().Set("Access-Control-Allow-Private-Network", "true")
@@ -75,7 +95,7 @@ func StartLANFingerprintServer(deviceID string) {
 		})
 	})
 
-	// Loopback-only LAN prober: called from https://remote.b1uegrey.xyz via http://127.0.0.1:18799/_rc_lan_probe
+	// Loopback-only LAN prober: called from configured ControlURL via http://127.0.0.1:18799/_rc_lan_probe
 	// (exempt from HTTPS Mixed Content and Clash/VPN proxies) to verify which peer devices are physically on this LAN.
 	mux.HandleFunc("/_rc_lan_probe", func(w http.ResponseWriter, r *http.Request) {
 		setCORS(w)
@@ -99,13 +119,18 @@ func StartLANFingerprintServer(deviceID string) {
 		if rawTargets != "" {
 			var wg sync.WaitGroup
 			var mu sync.Mutex
+			sem := make(chan struct{}, maxLANProbeConcurrency)
 			client := &http.Client{
 				Timeout: 400 * time.Millisecond,
 				Transport: &http.Transport{
 					Proxy: nil, // Direct LAN only, never route through HTTP_PROXY/Clash
 				},
 			}
+			count := 0
 			for _, t := range strings.Split(rawTargets, ",") {
+				if count >= maxLANProbeTargets {
+					break
+				}
 				t = strings.TrimSpace(t)
 				if t == "" {
 					continue
@@ -118,9 +143,14 @@ func StartLANFingerprintServer(deviceID string) {
 				if ip == nil || (!ip.IsPrivate() && !ip.IsLoopback()) {
 					continue
 				}
+				count++
 				wg.Add(1)
+				sem <- struct{}{}
 				go func(targetIP, targetPort string) {
-					defer wg.Done()
+					defer func() {
+						<-sem
+						wg.Done()
+					}()
 					start := time.Now()
 					resp, err := client.Get(fmt.Sprintf("http://%s:%s/_rc_lan_ping", targetIP, targetPort))
 					if err != nil {
@@ -156,7 +186,7 @@ func StartLANFingerprintServer(deviceID string) {
 		})
 	})
 
-	log.Printf("[LAN] Fingerprint server listening on :%d", GetLANServerPort())
+	log.Printf("[LAN] Fingerprint server listening on :%d (cors=%s)", GetLANServerPort(), allowedOrigin)
 	go func() {
 		_ = http.Serve(ln, mux)
 	}()
