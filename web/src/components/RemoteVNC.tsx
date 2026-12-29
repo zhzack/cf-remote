@@ -20,6 +20,7 @@ import RFB from '@novnc/novnc';
 import { VNCTicketResponse } from '../types';
 import { fetchApi } from '../api';
 import { connectVNCOverRTC, VNCRtcChannelAdapter, VNCRtcRoute } from '../lib/vncRtcAdapter';
+import { loadReleaseHotkey, matchesReleaseHotkey, lockBrowserKeyboard, unlockBrowserKeyboard } from '../lib/hotkeys';
 
 interface Props {
   ticket: VNCTicketResponse;
@@ -142,10 +143,11 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     }
   };
 
-  // Global hotkeys: Ctrl+Alt+Q (release/recapture control), Ctrl+Alt+H (toggle floating top HUD)
+  // Global hotkeys: custom release hotkey (default Ctrl+Alt+Q) & Ctrl+Alt+H (toggle floating top HUD)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.altKey && (e.code === 'KeyQ' || e.key.toLowerCase() === 'q')) {
+      const hk = loadReleaseHotkey();
+      if (matchesReleaseHotkey(e, hk)) {
         e.preventDefault();
         e.stopPropagation();
         toggleViewOnly();
@@ -159,11 +161,19 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, []);
 
-  // Keep fullscreen state synced when exiting via Esc
+  // Keep fullscreen + Keyboard Lock synced
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setIsFullscreen(fs);
+      if (fs) lockBrowserKeyboard();
+      else unlockBrowserKeyboard();
+    };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      unlockBrowserKeyboard();
+    };
   }, []);
 
   useEffect(() => {

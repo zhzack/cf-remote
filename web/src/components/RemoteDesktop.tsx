@@ -33,6 +33,16 @@ import {
   VideoQualityPreset,
   VideoStats,
 } from '../lib/rtcClient';
+import {
+  ReleaseHotkey,
+  PRESET_RELEASE_HOTKEYS,
+  loadReleaseHotkey,
+  saveReleaseHotkey,
+  matchesReleaseHotkey,
+  recordHotkeyFromEvent,
+  lockBrowserKeyboard,
+  unlockBrowserKeyboard,
+} from '../lib/hotkeys';
 
 const RemoteTerminal = React.lazy(() =>
   import('./RemoteTerminal').then((m) => ({ default: m.RemoteTerminal }))
@@ -76,6 +86,17 @@ export const RemoteDesktop: React.FC<Props> = ({
   const [activeView, setActiveView] = useState<'desktop' | 'terminal' | 'split'>(
     ticket.mode === 'terminal' || ticket.mode === 'ssh' ? 'terminal' : 'desktop'
   );
+  const activeViewRef = useRef<'desktop' | 'terminal' | 'split'>(activeView);
+  activeViewRef.current = activeView;
+
+  // Configurable release-control hotkey (shared across Desktop/KVM/RDP/VNC) + Keyboard Lock state
+  const [releaseHotkey, setReleaseHotkey] = useState<ReleaseHotkey>(() => loadReleaseHotkey());
+  const releaseHotkeyRef = useRef<ReleaseHotkey>(releaseHotkey);
+  releaseHotkeyRef.current = releaseHotkey;
+  const [recordingHotkey, setRecordingHotkey] = useState<boolean>(false);
+  const recordingHotkeyRef = useRef<boolean>(false);
+  recordingHotkeyRef.current = recordingHotkey;
+  const [keyboardLocked, setKeyboardLocked] = useState<boolean>(false);
 
   // Separate persistent video/display profiles for LAN vs WAN (auto-restored on next connect!)
   const loadSavedProfile = (netKind: 'lan' | 'wan') => {
@@ -245,6 +266,8 @@ export const RemoteDesktop: React.FC<Props> = ({
     setControlCaptured(next);
     if (!next) {
       releaseRemoteModifiers();
+      unlockBrowserKeyboard();
+      setKeyboardLocked(false);
       desktopPaneRef.current?.blur();
       kvmPadRef.current?.blur();
       if (document.pointerLockElement) {
@@ -264,30 +287,108 @@ export const RemoteDesktop: React.FC<Props> = ({
     }
   };
 
-  // Global capture-phase shortcuts:
-  // - Ctrl + Alt + Q: release / recapture remote control
-  // - Ctrl + Alt + H: toggle floating top control bar (HUD)
+  const applyReleaseHotkey = (hk: ReleaseHotkey) => {
+    setReleaseHotkey(hk);
+    releaseHotkeyRef.current = hk;
+    saveReleaseHotkey(hk);
+    setRecordingHotkey(false);
+  };
+
+  // Global capture-phase keyboard listener:
+  // 1) Supports custom configurable release hotkey (default Ctrl+Alt+Q)
+  // 2) Ctrl+Alt+H toggles HUD
+  // 3) Forwards ALL keys (including Esc, Tab, Backspace, Win, F1-F12) directly to remote in Desktop & KVM modes
+  //    even if focus moved to HUD/sliders, so KVM never drops keyboard input!
   useEffect(() => {
+    const isTypingField = (target: EventTarget | null): boolean => {
+      const el = target as HTMLElement | null;
+      if (!el) return false;
+      const tag = (el.tagName || '').toLowerCase();
+      return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
+    };
+
     const onGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.altKey && (e.code === 'KeyQ' || e.key.toLowerCase() === 'q')) {
+      if (recordingHotkeyRef.current) {
         e.preventDefault();
         e.stopPropagation();
-        suppressedKeyCodesRef.current.add(e.code || 'KeyQ');
+        if (e.code === 'Escape') {
+          setRecordingHotkey(false);
+          return;
+        }
+        const recorded = recordHotkeyFromEvent(e);
+        if (recorded) {
+          applyReleaseHotkey(recorded);
+        }
+        return;
+      }
+
+      if (matchesReleaseHotkey(e, releaseHotkeyRef.current)) {
+        e.preventDefault();
+        e.stopPropagation();
+        suppressedKeyCodesRef.current.add(e.code);
         toggleCaptureControl();
-      } else if (e.ctrlKey && e.altKey && (e.code === 'KeyH' || e.key.toLowerCase() === 'h')) {
+        return;
+      }
+
+      if (e.ctrlKey && e.altKey && (e.code === 'KeyH' || e.key.toLowerCase() === 'h')) {
         e.preventDefault();
         e.stopPropagation();
         suppressedKeyCodesRef.current.add(e.code || 'KeyH');
         setHudVisible((v) => !v);
+        return;
+      }
+
+      if (!controlCapturedRef.current || activeViewRef.current === 'terminal') return;
+      if (isTypingField(e.target) || isTypingField(document.activeElement)) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      clientRef.current?.sendKey(e.code, e.key, true);
+      if (inputOnlyRef.current) {
+        setKvmKeyCount((c) => c + 1);
+        setKvmLastKey(e.key === ' ' ? 'Space' : e.key || e.code);
       }
     };
+
+    const onGlobalKeyUp = (e: KeyboardEvent) => {
+      if (recordingHotkeyRef.current) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (suppressedKeyCodesRef.current.delete(e.code)) {
+        e.preventDefault();
+        e.stopPropagation();
+        return;
+      }
+      if (!controlCapturedRef.current || activeViewRef.current === 'terminal') return;
+      if (isTypingField(e.target) || isTypingField(document.activeElement)) return;
+
+      e.preventDefault();
+      e.stopPropagation();
+      clientRef.current?.sendKey(e.code, e.key, false);
+    };
+
     window.addEventListener('keydown', onGlobalKeyDown, true);
-    return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
+    window.addEventListener('keyup', onGlobalKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onGlobalKeyDown, true);
+      window.removeEventListener('keyup', onGlobalKeyUp, true);
+    };
   }, []);
 
-  // Keep fullscreen & pointer lock state synced with Esc and clear pending timers on unmount
+  // Keep fullscreen, Keyboard Lock & pointer lock state synced and clear pending timers on unmount
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setIsFullscreen(fs);
+      if (fs) {
+        lockBrowserKeyboard().then((ok) => setKeyboardLocked(ok));
+      } else {
+        unlockBrowserKeyboard();
+        setKeyboardLocked(false);
+      }
+    };
     const onPlChange = () => {
       const locked = Boolean(kvmPadRef.current && document.pointerLockElement === kvmPadRef.current);
       setPointerLocked(locked);
@@ -300,6 +401,7 @@ export const RemoteDesktop: React.FC<Props> = ({
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
       document.removeEventListener('pointerlockchange', onPlChange);
+      unlockBrowserKeyboard();
       if (document.pointerLockElement) {
         try {
           document.exitPointerLock();
@@ -970,11 +1072,30 @@ export const RemoteDesktop: React.FC<Props> = ({
     clientRef.current?.sendKey(e.code, e.key, false);
   };
 
+  const enterKvmFullscreenLock = async () => {
+    if (!controlCapturedRef.current) {
+      toggleCaptureControl(true);
+    }
+    try {
+      if (!document.fullscreenElement && rootRef.current) {
+        await rootRef.current.requestFullscreen();
+        setIsFullscreen(true);
+      }
+      const locked = await lockBrowserKeyboard();
+      setKeyboardLocked(locked);
+    } catch {}
+    requestKvmPointerLock();
+  };
+
   const toggleFullscreen = async () => {
     if (!document.fullscreenElement && rootRef.current) {
       await rootRef.current.requestFullscreen().catch(() => {});
       setIsFullscreen(true);
+      const locked = await lockBrowserKeyboard();
+      setKeyboardLocked(locked);
     } else if (document.fullscreenElement) {
+      unlockBrowserKeyboard();
+      setKeyboardLocked(false);
       await document.exitFullscreen().catch(() => {});
       setIsFullscreen(false);
     }
@@ -1744,6 +1865,39 @@ export const RemoteDesktop: React.FC<Props> = ({
           </div>
 
           <div>
+            <label className="block text-slate-400 mb-1">脱离控制 / 退出锁键快捷键（全局生效）</label>
+            <div className="flex flex-wrap gap-1 mb-1.5">
+              {PRESET_RELEASE_HOTKEYS.map((hk) => (
+                <button
+                  key={hk.label}
+                  type="button"
+                  onClick={() => applyReleaseHotkey(hk)}
+                  className={`px-2 py-1 rounded border text-[10px] font-mono transition ${
+                    releaseHotkey.label === hk.label
+                      ? 'bg-sky-600 border-sky-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {hk.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setRecordingHotkey((r) => !r)}
+              className={`w-full py-1.5 rounded-lg border text-[11px] font-medium transition ${
+                recordingHotkey
+                  ? 'bg-amber-500/20 border-amber-400 text-amber-200 animate-pulse'
+                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
+              }`}
+            >
+              {recordingHotkey
+                ? '请按下新的组合键（如 Ctrl+Shift+F12，按 Esc 取消）...'
+                : `录制自定义退出组合键（当前: ${releaseHotkey.label}）`}
+            </button>
+          </div>
+
+          <div>
             <label className="block text-slate-400 mb-1">编码引擎</label>
             <div className="grid grid-cols-3 gap-1.5">
               {(['auto', 'h264', 'jpeg'] as const).map((m) => (
@@ -1792,6 +1946,25 @@ export const RemoteDesktop: React.FC<Props> = ({
           </div>
         )}
 
+        {/* Wayland black-screen hint on Linux when x11grab outputs pure black (< 28 KB/s @ >= 15fps) */}
+        {ticket.device.os === 'linux' &&
+          !inputOnly &&
+          activeView !== 'terminal' &&
+          isConnected &&
+          stats.fps >= 15 &&
+          stats.throughputKBps > 0 &&
+          stats.throughputKBps <= 28 && (
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-2.5 rounded-2xl border border-indigo-400/50 bg-[#0d1528]/95 px-4 py-2.5 text-xs text-slate-200 shadow-2xl backdrop-blur">
+              <span>检测到 Linux Wayland 桌面黑屏（x11grab 无法抓取 Wayland）</span>
+              <a
+                href={`/session/rdp/${encodeURIComponent(ticket.device.id)}`}
+                className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium transition"
+              >
+                改用网页 RDP（Wayland 原生出图）
+              </a>
+            </div>
+          )}
+
         {/* Released control floating banner */}
         {activeView !== 'terminal' && isConnected && !controlCaptured && (
           <div
@@ -1799,7 +1972,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             className="absolute top-3 left-1/2 -translate-x-1/2 z-30 cursor-pointer inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-amber-950/90 px-4 py-1.5 text-xs text-amber-200 shadow-xl backdrop-blur hover:bg-amber-900/90 transition"
           >
             <Unlock className="w-3.5 h-3.5" />
-            <span>已脱离键鼠控制（仅观看模式）— 点击画面或按 Ctrl+Alt+Q 恢复控制</span>
+            <span>已脱离键鼠控制（仅观看模式）— 点击画面或按 {releaseHotkey.label} 恢复控制</span>
           </div>
         )}
 
@@ -1812,8 +1985,6 @@ export const RemoteDesktop: React.FC<Props> = ({
             onMouseUp={inputOnly ? undefined : handleMouseUp}
             onWheel={inputOnly ? undefined : handleWheel}
             onContextMenu={(e) => e.preventDefault()}
-            onKeyDown={inputOnly ? undefined : handleKeyDown}
-            onKeyUp={inputOnly ? undefined : handleKeyUp}
             onTouchStart={inputOnly ? undefined : handleTouchStart}
             onTouchMove={inputOnly ? undefined : handleTouchMove}
             onTouchEnd={inputOnly ? undefined : handleTouchEnd}
@@ -1923,8 +2094,6 @@ export const RemoteDesktop: React.FC<Props> = ({
                   onMouseDown={handleKvmMouseDown}
                   onMouseUp={handleKvmMouseUp}
                   onWheel={handleKvmWheel}
-                  onKeyDown={handleKeyDown}
-                  onKeyUp={handleKeyUp}
                   onTouchStart={handleKvmTouchStart}
                   onTouchMove={handleKvmTouchMove}
                   onTouchEnd={handleKvmTouchEnd}
@@ -1967,12 +2136,14 @@ export const RemoteDesktop: React.FC<Props> = ({
                       }`}
                     >
                       <MousePointer2 className="w-3.5 h-3.5" />
-                      {pointerLocked
-                        ? '已锁定相对鼠标指针 — 按 Esc 或 Ctrl+Alt+Q 释放'
-                        : '点击此处锁定鼠标指针，或按住拖动 / 手机单指触控'}
+                      {keyboardLocked
+                        ? `全屏锁键已开启（短按 Esc 直通远端）— 按 ${releaseHotkey.label} 脱离控制`
+                        : pointerLocked
+                        ? `已锁定鼠标指针 — 按 ${releaseHotkey.label} 脱离（点下方「全屏锁键」可让 Esc 直通远端）`
+                        : `全局键盘已开启直通 · 点击此处锁定鼠标（退出组合键: ${releaseHotkey.label}）`}
                     </div>
                     <div className="text-xs text-slate-400">
-                      所有键盘按键将实时直通远端 · 双指轻点 = 右键 · 双指上下滑动 = 滚轮
+                      无需点击焦点即可实时透传全部键盘按键 · 双指轻点 = 右键 · 双指上下滑动 = 滚轮
                     </div>
                     <div className="text-[11px] font-mono text-slate-500">
                       虚拟光标位置 ({Math.round(virtualCursor.x * 100)}%, {Math.round(virtualCursor.y * 100)}%)
@@ -2011,11 +2182,36 @@ export const RemoteDesktop: React.FC<Props> = ({
                     </button>
                     <button
                       type="button"
+                      onClick={enterKvmFullscreenLock}
+                      className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border font-medium transition ${
+                        keyboardLocked
+                          ? 'bg-emerald-600 border-emerald-500 text-white'
+                          : 'bg-indigo-600 hover:bg-indigo-500 border-indigo-500 text-white'
+                      }`}
+                      title="进入全屏并启用浏览器 Keyboard Lock，短按 Esc 直接传给远端而不退出"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      {keyboardLocked ? '已全屏锁键 (Esc直通)' : '全屏锁键 (Esc直通)'}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => toggleInputOnly(false)}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-medium transition"
                     >
                       <Video className="w-3.5 h-3.5" />
                       恢复画面
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeAllPopovers();
+                        setShowSettings(true);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-200 font-mono text-[11px] transition"
+                      title="点击修改脱离控制组合键"
+                    >
+                      <Keyboard className="w-3.5 h-3.5" />
+                      退出键: {releaseHotkey.label}
                     </button>
                     <button
                       type="button"

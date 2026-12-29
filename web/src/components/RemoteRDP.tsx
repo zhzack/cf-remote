@@ -25,6 +25,7 @@ import {
 import Guacamole from 'guacamole-common-js';
 import { WebRDPTicketResponse } from '../types';
 import { fetchApi } from '../api';
+import { loadReleaseHotkey, matchesReleaseHotkey, lockBrowserKeyboard, unlockBrowserKeyboard } from '../lib/hotkeys';
 
 interface Props {
   ticket: WebRDPTicketResponse;
@@ -592,17 +593,21 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     };
   }, [ticket.device.id]);
 
-  // Global hotkeys: Ctrl+Alt+Q (release/recapture control), Ctrl+Alt+H (toggle floating HUD)
+  // Global hotkeys: custom release hotkey (default Ctrl+Alt+Q) & Ctrl+Alt+H (toggle floating HUD)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.altKey && (e.code === 'KeyQ' || e.key.toLowerCase() === 'q')) {
+      const hk = loadReleaseHotkey();
+      if (matchesReleaseHotkey(e, hk)) {
         e.preventDefault();
         e.stopPropagation();
         setViewOnly((prev) => {
           const next = !prev;
-          if (next && document.fullscreenElement) {
-            document.exitFullscreen().catch(() => {});
-            setIsFullscreen(false);
+          if (next) {
+            unlockBrowserKeyboard();
+            if (document.fullscreenElement) {
+              document.exitFullscreen().catch(() => {});
+              setIsFullscreen(false);
+            }
           }
           return next;
         });
@@ -617,9 +622,17 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   }, []);
 
   useEffect(() => {
-    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onFsChange = () => {
+      const fs = Boolean(document.fullscreenElement);
+      setIsFullscreen(fs);
+      if (fs) lockBrowserKeyboard();
+      else unlockBrowserKeyboard();
+    };
     document.addEventListener('fullscreenchange', onFsChange);
-    return () => document.removeEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      unlockBrowserKeyboard();
+    };
   }, []);
 
   // Main Guacamole RDP connection lifecycle

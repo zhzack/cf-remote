@@ -472,8 +472,25 @@ EOF
 systemctl daemon-reload
 systemctl enable --now remote-relay
 
-# Optional: install stateless localhost-only guacd for Browser Web RDP
-if command -v apt-get >/dev/null 2>&1; then
+# Install stateless localhost-only guacd 1.6.0 (RDPEGFX for Windows 11 & Ubuntu 24.04 GNOME RDP)
+if command -v docker >/dev/null 2>&1; then
+  systemctl start docker 2>/dev/null || true
+  GUACD_IMG=""
+  for cand in "guacamole/guacd:1.6.0" "docker.m.daocloud.io/guacamole/guacd:1.6.0" "docker.1ms.run/guacamole/guacd:1.6.0"; do
+    if timeout 90 docker pull "$cand" >/dev/null 2>&1; then
+      GUACD_IMG="$cand"
+      break
+    fi
+  done
+  if [ -n "$GUACD_IMG" ]; then
+    systemctl disable --now guacd 2>/dev/null || true
+    docker rm -f cf-guacd 2>/dev/null || true
+    docker run -d --name cf-guacd --restart unless-stopped \
+      --network host --memory 256m \
+      --entrypoint /opt/guacamole/sbin/guacd \
+      "$GUACD_IMG" -b 127.0.0.1 -l 4822 -f >/dev/null 2>&1 || true
+  fi
+elif command -v apt-get >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq guacd libguac-client-rdp0 || true
   mkdir -p /etc/guacamole
   printf "[server]\nbind_host = 127.0.0.1\nbind_port = 4822\n" > /etc/guacamole/guacd.conf
