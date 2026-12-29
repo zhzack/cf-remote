@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { Env, UserSession, DeviceRow, SysInfoPayload } from '../types';
+import { Env, UserSession, DeviceRow, SysInfoPayload, HardwareInfo } from '../types';
 import { requireAuth, extractCandidateTokens, resolveJwtSecret, checkJwtAccess } from '../auth';
 import { verify } from 'hono/jwt';
 import {
@@ -35,7 +35,7 @@ function isBlockedSshProbeHost(rawHost: string): boolean {
   return false;
 }
 
-interface RelayOnlineEntry {
+export interface RelayOnlineEntry {
   device_id: string;
   owner_id: string;
   connected_at: number;
@@ -45,7 +45,18 @@ interface RelayOnlineEntry {
   via_edge_do?: boolean;
 }
 
-async function fetchOnlineMap(
+export function parseHardwareInfo(liveHw?: HardwareInfo, savedJson?: string): HardwareInfo | null {
+  if (liveHw && typeof liveHw === 'object') return liveHw;
+  if (savedJson) {
+    try {
+      const parsed = JSON.parse(savedJson);
+      if (parsed && typeof parsed === 'object') return parsed as HardwareInfo;
+    } catch {}
+  }
+  return null;
+}
+
+export async function fetchOnlineMap(
   env: Env,
   ownerId: string,
   origin: string
@@ -211,6 +222,7 @@ devicesRouter.get('/', requireAuth, async (c) => {
         matchedSubnets.size > 0 &&
         allLan.some((ip) => matchedSubnets.has(privateSubnet24(ip)));
       const sameLanHint = directMatch || dualStackLanMatch;
+      const hardware = parseHardwareInfo(live?.sysinfo?.hardware, row.hardware_json);
 
       return {
         id: row.id,
@@ -233,9 +245,11 @@ devicesRouter.get('/', requireAuth, async (c) => {
         has_rdp: live?.sysinfo?.has_rdp !== undefined ? live.sysinfo.has_rdp : row.has_rdp === 1,
         has_saved_vnc_creds: Boolean(row.vnc_creds_enc),
         has_saved_ssh_creds: Boolean(row.ssh_creds_enc),
+        has_saved_rdp_creds: Boolean(row.rdp_creds_enc),
         has_ffmpeg: live?.sysinfo?.has_ffmpeg !== undefined ? live.sysinfo.has_ffmpeg : row.has_ffmpeg === 1,
         screens,
-        cpu_cores: live?.sysinfo?.cpu_cores || 0,
+        hardware,
+        cpu_cores: live?.sysinfo?.cpu_cores || hardware?.cpu_cores || 0,
         agent_version: live?.sysinfo?.agent_version || row.agent_version,
         service_count: svcCountMap.get(row.id) || 0,
         online: Boolean(live),
@@ -368,10 +382,12 @@ devicesRouter.post('/register', async (c) => {
   const slug = await allocateUniqueSlug(c.env.DB, preferredSlug);
   const publicIp = c.req.header('cf-connecting-ip') || '';
 
+  const hardwareJson = sysinfo.hardware ? JSON.stringify(sysinfo.hardware) : '';
+
   await c.env.DB.prepare(
     `INSERT INTO devices
-     (id, user_id, name, slug, group_name, remark, secret_hash, os, arch, hostname, ip_local, public_ip, lan_ips_json, lan_port, ssh_port, has_display, has_ffmpeg, screens_json, agent_version, last_seen_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     (id, user_id, name, slug, group_name, remark, secret_hash, os, arch, hostname, ip_local, public_ip, lan_ips_json, lan_port, ssh_port, has_display, has_ffmpeg, screens_json, hardware_json, agent_version, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       deviceId,
@@ -391,6 +407,7 @@ devicesRouter.post('/register', async (c) => {
       sysinfo.has_display === false ? 0 : 1,
       sysinfo.has_ffmpeg ? 1 : 0,
       JSON.stringify(sysinfo.screens || []),
+      hardwareJson,
       sysinfo.agent_version || '',
       now,
       now,
@@ -441,9 +458,10 @@ devicesRouter.post('/agent-ticket', async (c) => {
   const publicIp = c.req.header('cf-connecting-ip') || row.public_ip || '';
   const sysinfo: SysInfoPayload | undefined = body.sysinfo;
   if (sysinfo) {
+    const hardwareJson = sysinfo.hardware ? JSON.stringify(sysinfo.hardware) : row.hardware_json || '';
     await c.env.DB.prepare(
       `UPDATE devices
-       SET os = ?, arch = ?, hostname = ?, ip_local = ?, public_ip = ?, lan_ips_json = ?, lan_port = ?, ssh_port = ?, has_display = ?, has_vnc = ?, has_rdp = ?, has_ffmpeg = ?, screens_json = ?, agent_version = ?, last_seen_at = ?, updated_at = ?
+       SET os = ?, arch = ?, hostname = ?, ip_local = ?, public_ip = ?, lan_ips_json = ?, lan_port = ?, ssh_port = ?, has_display = ?, has_vnc = ?, has_rdp = ?, has_ffmpeg = ?, screens_json = ?, hardware_json = ?, agent_version = ?, last_seen_at = ?, updated_at = ?
        WHERE id = ?`
     )
       .bind(
@@ -460,6 +478,7 @@ devicesRouter.post('/agent-ticket', async (c) => {
         sysinfo.has_rdp ? 1 : 0,
         sysinfo.has_ffmpeg ? 1 : 0,
         JSON.stringify(sysinfo.screens || []),
+        hardwareJson,
         sysinfo.agent_version || row.agent_version,
         now,
         now,
@@ -1199,6 +1218,7 @@ devicesRouter.post('/:id/web-rdp-offer', requireAuth, async (c) => {
         dpi: Number(body.dpi || 96),
         security: String(body.security || 'any'),
         color_depth: Number(body.color_depth || 24),
+        enable_audio: body.enable_audio !== false,
       }),
     });
     const data: any = await res.json().catch(() => ({ error: `ECS 返回异常 (${res.status})` }));
@@ -1416,4 +1436,89 @@ devicesRouter.get('/audit', requireAuth, async (c) => {
     .bind(user.id)
     .all();
   return c.json({ logs: res.results || [] });
+});
+
+// 12. Get full single device details (must be registered after static GET routes like /audit, /latest-version, /resolve-ssh)
+devicesRouter.get('/:id', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const origin = new URL(c.req.url).origin;
+  const rootDomain = c.env.ROOT_DOMAIN || 'b1uegrey.xyz';
+  const clientIp = c.req.header('cf-connecting-ip') || '';
+
+  const row = await c.env.DB.prepare('SELECT * FROM devices WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first<DeviceRow>();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const [onlineRes, svcRow] = await Promise.all([
+    fetchOnlineMap(c.env, user.id, origin),
+    c.env.DB.prepare('SELECT COUNT(*) as cnt FROM device_services WHERE user_id = ? AND device_id = ? AND enabled = 1')
+      .bind(user.id, row.id)
+      .first<{ cnt: number }>(),
+  ]);
+
+  let slug = row.slug;
+  if (!slug) {
+    slug = await allocateUniqueSlug(c.env.DB, row.name || row.hostname || row.id);
+    try {
+      await c.env.DB.prepare('UPDATE devices SET slug = ? WHERE id = ?').bind(slug, row.id).run();
+    } catch {}
+  }
+
+  const live = onlineRes.map.get(row.id);
+  let screens = [];
+  try {
+    screens = JSON.parse(row.screens_json || '[]');
+  } catch {}
+  if (live?.sysinfo?.screens) screens = live.sysinfo.screens;
+
+  let lanIps: string[] = [];
+  try {
+    lanIps = JSON.parse(row.lan_ips_json || '[]');
+  } catch {}
+  if (live?.sysinfo?.lan_ips?.length) lanIps = live.sysinfo.lan_ips;
+
+  const publicIp = live?.remote_addr || row.public_ip || '';
+  const localIp = live?.sysinfo?.ip_local || row.ip_local || '';
+  const sameLanHint = samePublicNetwork(clientIp, publicIp);
+  const hardware = parseHardwareInfo(live?.sysinfo?.hardware, row.hardware_json);
+
+  return c.json({
+    device: {
+      id: row.id,
+      name: row.name,
+      slug,
+      domain: `r-${slug}.${rootDomain}`,
+      group_name: row.group_name || '默认分组',
+      remark: row.remark || '',
+      os: live?.sysinfo?.os || row.os,
+      arch: live?.sysinfo?.arch || row.arch,
+      hostname: live?.sysinfo?.hostname || row.hostname,
+      ip_local: localIp,
+      lan_ips: lanIps,
+      lan_port: live?.sysinfo?.lan_port || row.lan_port || 0,
+      ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
+      ip_public: publicIp,
+      same_lan_hint: sameLanHint,
+      has_display: live?.sysinfo?.has_display !== undefined ? live.sysinfo.has_display : row.has_display === 1,
+      has_vnc: live?.sysinfo?.has_vnc !== undefined ? live.sysinfo.has_vnc : row.has_vnc === 1,
+      has_rdp: live?.sysinfo?.has_rdp !== undefined ? live.sysinfo.has_rdp : row.has_rdp === 1,
+      has_saved_vnc_creds: Boolean(row.vnc_creds_enc),
+      has_saved_ssh_creds: Boolean(row.ssh_creds_enc),
+      has_saved_rdp_creds: Boolean(row.rdp_creds_enc),
+      has_ffmpeg: live?.sysinfo?.has_ffmpeg !== undefined ? live.sysinfo.has_ffmpeg : row.has_ffmpeg === 1,
+      screens,
+      hardware,
+      cpu_cores: live?.sysinfo?.cpu_cores || hardware?.cpu_cores || 0,
+      agent_version: live?.sysinfo?.agent_version || row.agent_version,
+      service_count: svcRow?.cnt || 0,
+      online: Boolean(live),
+      via_edge_do: Boolean(live?.via_edge_do),
+      connected_at: live?.connected_at || 0,
+      last_seen_at: live?.last_seen || row.last_seen_at,
+      created_at: row.created_at,
+      updated_at: row.updated_at,
+    },
+  });
 });

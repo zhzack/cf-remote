@@ -25,6 +25,7 @@ type SessionStartPayload struct {
 	Mode       string          `json:"mode"`
 	UserID     string          `json:"user_id"`
 	ICEServers []ICEServerJSON `json:"ice_servers"`
+	Paused     bool            `json:"paused,omitempty"`
 }
 
 type ScreenDesc struct {
@@ -35,31 +36,52 @@ type ScreenDesc struct {
 	Height int `json:"height"`
 }
 
+type GPUInfo struct {
+	Name    string  `json:"name"`
+	VRAMMB  int     `json:"vram_mb,omitempty"`
+	UtilPct float64 `json:"util_pct,omitempty"`
+}
+
+type HardwareInfo struct {
+	CPUModel    string    `json:"cpu_model"`
+	CPUCores    int       `json:"cpu_cores"`
+	CPUUsagePct float64   `json:"cpu_usage_pct"`
+	MemTotalMB  int       `json:"mem_total_mb"`
+	MemUsedMB   int       `json:"mem_used_mb"`
+	DiskTotalGB int       `json:"disk_total_gb"`
+	DiskUsedGB  int       `json:"disk_used_gb"`
+	UptimeSec   int64     `json:"uptime_sec"`
+	GPUs        []GPUInfo `json:"gpus,omitempty"`
+}
+
 type SysInfo struct {
-	Hostname     string       `json:"hostname"`
-	OS           string       `json:"os"`
-	Arch         string       `json:"arch"`
-	CPUCores     int          `json:"cpu_cores"`
-	IPLocal      string       `json:"ip_local"`
-	LANIPs       []string     `json:"lan_ips"`
-	LANPort      int          `json:"lan_port"`
-	SSHPort      int          `json:"ssh_port"`
-	HasVNC       bool         `json:"has_vnc"`
-	HasRDP       bool         `json:"has_rdp"`
-	HasDisplay   bool         `json:"has_display"`
-	Screens      []ScreenDesc `json:"screens"`
-	HasFFmpeg    bool         `json:"has_ffmpeg"`
-	AgentVersion string       `json:"agent_version"`
+	Hostname     string        `json:"hostname"`
+	OS           string        `json:"os"`
+	Arch         string        `json:"arch"`
+	CPUCores     int           `json:"cpu_cores"`
+	IPLocal      string        `json:"ip_local"`
+	LANIPs       []string      `json:"lan_ips"`
+	LANPort      int           `json:"lan_port"`
+	SSHPort      int           `json:"ssh_port"`
+	HasVNC       bool          `json:"has_vnc"`
+	HasRDP       bool          `json:"has_rdp"`
+	HasDisplay   bool          `json:"has_display"`
+	Screens      []ScreenDesc  `json:"screens"`
+	HasFFmpeg    bool          `json:"has_ffmpeg"`
+	AgentVersion string        `json:"agent_version"`
+	Hardware     *HardwareInfo `json:"hardware,omitempty"`
 }
 
 type ControlMessage struct {
-	T       string   `json:"t"`
+	T       string   `json:"t,omitempty"`
+	Type    string   `json:"type,omitempty"`
 	Mode    string   `json:"mode,omitempty"`
 	FPS     int      `json:"fps,omitempty"`
 	Quality int      `json:"quality,omitempty"`
 	Scale   float64  `json:"scale,omitempty"`
-	Display int      `json:"display,omitempty"`
+	Display *int     `json:"display,omitempty"`
 	Enabled *bool    `json:"enabled,omitempty"`
+	Paused  *bool    `json:"paused,omitempty"`
 	X       float64  `json:"x,omitempty"`
 	Y       float64  `json:"y,omitempty"`
 	Btn     string   `json:"btn,omitempty"`
@@ -93,12 +115,13 @@ type TerminalMessage struct {
 }
 
 type VideoConfig struct {
-	Mode    string
-	FPS     int
-	Quality int
-	Scale   float64
-	Display int
-	Enabled bool
+	Mode    string  `json:"mode"`
+	FPS     int     `json:"fps"`
+	Quality int     `json:"quality"`
+	Scale   float64 `json:"scale"`
+	Display int     `json:"display"`
+	Enabled bool    `json:"enabled"`
+	Paused  bool    `json:"paused"`
 }
 
 func DefaultVideoConfig() VideoConfig {
@@ -109,5 +132,6 @@ func DefaultVideoConfig() VideoConfig {
 		Scale:   0.75,
 		Display: 0,
 		Enabled: true,
+		Paused:  false,
 	}
 }

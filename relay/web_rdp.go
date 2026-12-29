@@ -20,16 +20,17 @@ import (
 )
 
 type webRDPParams struct {
-	DeviceID   string `json:"device_id"`
-	RDPPort    int    `json:"rdp_port"`
-	Username   string `json:"username"`
-	Password   string `json:"password"`
-	Domain     string `json:"domain"`
-	Width      int    `json:"width"`
-	Height     int    `json:"height"`
-	DPI        int    `json:"dpi"`
-	Security   string `json:"security"`
-	ColorDepth int    `json:"color_depth"`
+	DeviceID    string `json:"device_id"`
+	RDPPort     int    `json:"rdp_port"`
+	Username    string `json:"username"`
+	Password    string `json:"password"`
+	Domain      string `json:"domain"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	DPI         int    `json:"dpi"`
+	Security    string `json:"security"`
+	ColorDepth  int    `json:"color_depth"`
+	EnableAudio *bool  `json:"enable_audio,omitempty"`
 }
 
 func isGuacdAvailable(addr string) bool {
@@ -204,9 +205,20 @@ func openGuacdRDPSession(hub *Hub, guacdAddr string, p webRDPParams) (*guacdSess
 	}
 
 	// Send client capabilities
+	enableAudio := true
+	if p.EnableAudio != nil {
+		enableAudio = *p.EnableAudio
+	}
+	audioCap := formatGuacInstruction("audio")
+	disableAudioVal := "true"
+	if enableAudio {
+		audioCap = formatGuacInstruction("audio", "audio/L16")
+		disableAudioVal = "false"
+	}
+
 	caps := strings.Join([]string{
 		formatGuacInstruction("size", strconv.Itoa(p.Width), strconv.Itoa(p.Height), strconv.Itoa(p.DPI)),
-		formatGuacInstruction("audio"),
+		audioCap,
 		formatGuacInstruction("video"),
 		formatGuacInstruction("image", "image/png", "image/jpeg", "image/webp"),
 		formatGuacInstruction("timezone", "Asia/Shanghai"),
@@ -233,7 +245,7 @@ func openGuacdRDPSession(hub *Hub, guacdAddr string, p webRDPParams) (*guacdSess
 		"enable-font-smoothing":      "true",
 		"enable-desktop-composition": "true",
 		"enable-wallpaper":           "false",
-		"disable-audio":              "true",
+		"disable-audio":              disableAudioVal,
 		"enable-menu-animations":     "false",
 		"disable-bitmap-caching":     "false",
 		"disable-offscreen-caching":  "false",
@@ -303,17 +315,18 @@ func handleWebRDPOffer(w http.ResponseWriter, r *http.Request, hub *Hub, guacdAd
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req struct {
-		Offer      webrtc.SessionDescription `json:"offer"`
-		DeviceID   string                    `json:"device_id"`
-		RDPPort    int                       `json:"rdp_port"`
-		Username   string                    `json:"username"`
-		Password   string                    `json:"password"`
-		Domain     string                    `json:"domain"`
-		Width      int                       `json:"width"`
-		Height     int                       `json:"height"`
-		DPI        int                       `json:"dpi"`
-		Security   string                    `json:"security"`
-		ColorDepth int                       `json:"color_depth"`
+		Offer       webrtc.SessionDescription `json:"offer"`
+		DeviceID    string                    `json:"device_id"`
+		RDPPort     int                       `json:"rdp_port"`
+		Username    string                    `json:"username"`
+		Password    string                    `json:"password"`
+		Domain      string                    `json:"domain"`
+		Width       int                       `json:"width"`
+		Height      int                       `json:"height"`
+		DPI         int                       `json:"dpi"`
+		Security    string                    `json:"security"`
+		ColorDepth  int                       `json:"color_depth"`
+		EnableAudio *bool                     `json:"enable_audio,omitempty"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, `{"error":"invalid request body"}`, http.StatusBadRequest)
@@ -341,16 +354,17 @@ func handleWebRDPOffer(w http.ResponseWriter, r *http.Request, hub *Hub, guacdAd
 	}
 
 	params := webRDPParams{
-		DeviceID:   req.DeviceID,
-		RDPPort:    req.RDPPort,
-		Username:   req.Username,
-		Password:   req.Password,
-		Domain:     req.Domain,
-		Width:      req.Width,
-		Height:     req.Height,
-		DPI:        req.DPI,
-		Security:   req.Security,
-		ColorDepth: req.ColorDepth,
+		DeviceID:    req.DeviceID,
+		RDPPort:     req.RDPPort,
+		Username:    req.Username,
+		Password:    req.Password,
+		Domain:      req.Domain,
+		Width:       req.Width,
+		Height:      req.Height,
+		DPI:         req.DPI,
+		Security:    req.Security,
+		ColorDepth:  req.ColorDepth,
+		EnableAudio: req.EnableAudio,
 	}
 
 	// Safety timer: close PeerConnection if browser never opens DataChannel within 25s

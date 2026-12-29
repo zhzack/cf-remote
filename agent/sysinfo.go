@@ -1,10 +1,16 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"math"
 	"net"
 	"os"
+	"os/exec"
 	"runtime"
+	"strconv"
+	"strings"
+	"sync"
 	"time"
 )
 
@@ -68,6 +74,121 @@ func HasFFmpeg() bool {
 	return ResolveFFmpegPath() != ""
 }
 
+var (
+	nvidiaSMIOnce sync.Once
+	nvidiaSMIPath string
+)
+
+func resolveNvidiaSMI() string {
+	nvidiaSMIOnce.Do(func() {
+		if p, err := exec.LookPath("nvidia-smi"); err == nil {
+			nvidiaSMIPath = p
+			return
+		}
+		if runtime.GOOS == "windows" {
+			cand := `C:\Windows\System32\nvidia-smi.exe`
+			if _, err := os.Stat(cand); err == nil {
+				nvidiaSMIPath = cand
+			}
+		}
+	})
+	return nvidiaSMIPath
+}
+
+func queryNvidiaSMI() []GPUInfo {
+	bin := resolveNvidiaSMI()
+	if bin == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin,
+		"--query-gpu=name,memory.total,utilization.gpu",
+		"--format=csv,noheader,nounits",
+	)
+	setHiddenProcAttr(cmd)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	var gpus []GPUInfo
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, ",")
+		if len(parts) < 1 {
+			continue
+		}
+		g := GPUInfo{Name: strings.TrimSpace(parts[0])}
+		if len(parts) >= 2 {
+			if v, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil && v > 0 {
+				g.VRAMMB = int(math.Round(v))
+			}
+		}
+		if len(parts) >= 3 {
+			if u, err := strconv.ParseFloat(strings.TrimSpace(parts[2]), 64); err == nil && u >= 0 {
+				g.UtilPct = round1(u)
+			}
+		}
+		if g.Name != "" {
+			gpus = append(gpus, g)
+		}
+	}
+	return gpus
+}
+
+func round1(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return math.Round(v*10) / 10
+}
+
+func clampPct(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return round1(v)
+}
+
+func CollectHardwareInfo() *HardwareInfo {
+	hw := collectPlatformHardware()
+	if hw == nil {
+		hw = &HardwareInfo{}
+	}
+	if hw.CPUCores <= 0 {
+		hw.CPUCores = runtime.NumCPU()
+	}
+	hw.CPUUsagePct = clampPct(hw.CPUUsagePct)
+	if hw.MemTotalMB < 0 {
+		hw.MemTotalMB = 0
+	}
+	if hw.MemUsedMB < 0 {
+		hw.MemUsedMB = 0
+	}
+	if hw.MemTotalMB > 0 && hw.MemUsedMB > hw.MemTotalMB {
+		hw.MemUsedMB = hw.MemTotalMB
+	}
+	if hw.DiskTotalGB < 0 {
+		hw.DiskTotalGB = 0
+	}
+	if hw.DiskUsedGB < 0 {
+		hw.DiskUsedGB = 0
+	}
+	if hw.DiskTotalGB > 0 && hw.DiskUsedGB > hw.DiskTotalGB {
+		hw.DiskUsedGB = hw.DiskTotalGB
+	}
+	if hw.UptimeSec < 0 {
+		hw.UptimeSec = 0
+	}
+	return hw
+}
+
 func CollectSysInfo() SysInfo {
 	host, _ := os.Hostname()
 	screens := ListDisplays()
@@ -86,5 +207,6 @@ func CollectSysInfo() SysInfo {
 		Screens:      screens,
 		HasFFmpeg:    HasFFmpeg(),
 		AgentVersion: AgentVersion,
+		Hardware:     CollectHardwareInfo(),
 	}
 }

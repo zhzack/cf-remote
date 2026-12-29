@@ -13,6 +13,7 @@ import {
   Copy,
   Check,
   Network,
+  Bot,
 } from 'lucide-react';
 import { fetchApi } from './api';
 import {
@@ -50,6 +51,9 @@ const RelayNodesPanel = React.lazy(() =>
 const ForwardsPanel = React.lazy(() =>
   import('./components/ForwardsPanel').then((m) => ({ default: m.ForwardsPanel }))
 );
+const AgentSkillPanel = React.lazy(() =>
+  import('./components/AgentSkillPanel').then((m) => ({ default: m.AgentSkillPanel }))
+);
 
 const FullscreenFallback = (
   <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060910] text-slate-300 gap-3 text-sm">
@@ -66,6 +70,7 @@ const PanelFallback = (
 );
 
 function auditModeLabel(mode: string): string {
+  if (mode === 'agent-api') return 'AI Agent 调度';
   if (mode === 'vnc' || mode.startsWith('native-vnc')) return '原生 VNC';
   if (mode === 'web-rdp') return '网页 RDP';
   if (mode === 'rdp' || mode.startsWith('native-rdp')) return '原生 RDP';
@@ -76,7 +81,7 @@ function auditModeLabel(mode: string): string {
 
 interface SessionRouteTarget {
   deviceId: string;
-  mode: 'full' | 'terminal' | 'ssh' | 'vnc' | 'rdp';
+  mode: 'full' | 'kvm' | 'terminal' | 'ssh' | 'vnc' | 'rdp';
   display: number;
   port: number;
 }
@@ -84,7 +89,7 @@ interface SessionRouteTarget {
 function parseSessionRoute(): SessionRouteTarget | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
-  const pathMatch = window.location.pathname.match(/^\/session\/(desktop|full|vnc|rdp|ssh|terminal)\/([^/?#]+)/i);
+  const pathMatch = window.location.pathname.match(/^\/session\/(desktop|full|kvm|vnc|rdp|ssh|terminal)\/([^/?#]+)/i);
   if (pathMatch) {
     const rawMode = pathMatch[1].toLowerCase();
     const mode: SessionRouteTarget['mode'] =
@@ -92,6 +97,8 @@ function parseSessionRoute(): SessionRouteTarget | null {
         ? 'vnc'
         : rawMode === 'rdp'
         ? 'rdp'
+        : rawMode === 'kvm'
+        ? 'kvm'
         : rawMode === 'ssh'
         ? 'ssh'
         : rawMode === 'terminal'
@@ -113,6 +120,8 @@ function parseSessionRoute(): SessionRouteTarget | null {
         ? 'vnc'
         : rawMode === 'rdp'
         ? 'rdp'
+        : rawMode === 'kvm'
+        ? 'kvm'
         : rawMode === 'ssh'
         ? 'ssh'
         : rawMode === 'terminal'
@@ -145,7 +154,7 @@ export default function App() {
   const [ssoUrl, setSsoUrl] = useState('https://auth.b1uegrey.xyz');
   const [isLocalDev, setIsLocalDev] = useState(false);
 
-  const [tab, setTab] = useState<'devices' | 'forwards' | 'services' | 'relays' | 'audit'>('devices');
+  const [tab, setTab] = useState<'devices' | 'forwards' | 'services' | 'relays' | 'agent' | 'audit'>('devices');
   const [selectedServiceDeviceId, setSelectedServiceDeviceId] = useState<string>('');
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [latestVersion, setLatestVersion] = useState('');
@@ -156,6 +165,9 @@ export default function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [pairOpen, setPairOpen] = useState(false);
   const [activeTicket, setActiveTicket] = useState<ConnectTicketResponse | null>(null);
+  const [activeTicketInputOnly, setActiveTicketInputOnly] = useState<boolean>(
+    () => parseSessionRoute()?.mode === 'kvm'
+  );
   const [activeVNCTicket, setActiveVNCTicket] = useState<VNCTicketResponse | null>(null);
   const [activeWebRDPTicket, setActiveWebRDPTicket] = useState<WebRDPTicketResponse | null>(null);
   const [activeRDPTicket, setActiveRDPTicket] = useState<RDPTicketResponse | null>(null);
@@ -338,9 +350,11 @@ export default function App() {
       } else {
         try {
           setInitialDisplay(target.display);
+          const isKvm = target.mode === 'kvm';
+          setActiveTicketInputOnly(isKvm);
           const ticket = await fetchApi<ConnectTicketResponse>(`/api/devices/${target.deviceId}/connect`, {
             method: 'POST',
-            body: JSON.stringify({ mode: target.mode }),
+            body: JSON.stringify({ mode: isKvm ? 'full' : target.mode }),
           });
           setActiveTicket(ticket);
         } catch (e: any) {
@@ -360,7 +374,13 @@ export default function App() {
   useEffect(() => {
     if (activeTicket) {
       const modeLabel =
-        activeTicket.mode === 'ssh' ? 'SSH' : activeTicket.mode === 'terminal' ? '终端' : '桌面';
+        activeTicketInputOnly
+          ? '纯键鼠 KVM'
+          : activeTicket.mode === 'ssh'
+          ? 'SSH'
+          : activeTicket.mode === 'terminal'
+          ? '终端'
+          : '桌面';
       document.title = `${activeTicket.device.name} · ${modeLabel} - cf-remote`;
     } else if (activeVNCTicket) {
       document.title = `${activeVNCTicket.device.name} · 原生VNC - cf-remote`;
@@ -372,6 +392,8 @@ export default function App() {
           ? '原生VNC'
           : sessionRoute.mode === 'rdp'
           ? '网页RDP'
+          : sessionRoute.mode === 'kvm'
+          ? '纯键鼠 KVM'
           : sessionRoute.mode === 'ssh'
           ? 'SSH'
           : sessionRoute.mode === 'terminal'
@@ -381,10 +403,14 @@ export default function App() {
     } else {
       document.title = 'cf-remote · 跨平台远程控制';
     }
-  }, [activeTicket, activeVNCTicket, activeWebRDPTicket, sessionRoute]);
+  }, [activeTicket, activeTicketInputOnly, activeVNCTicket, activeWebRDPTicket, sessionRoute]);
 
   // Open remote control session directly on clean /session/<mode>/<id> route in a new browser tab
-  const openSessionInNewTab = (device: { id: string }, mode: 'full' | 'terminal' | 'ssh' | 'vnc' | 'rdp', port?: number) => {
+  const openSessionInNewTab = (
+    device: { id: string },
+    mode: 'full' | 'kvm' | 'terminal' | 'ssh' | 'vnc' | 'rdp',
+    port?: number
+  ) => {
     const modePath = mode === 'full' ? 'desktop' : mode;
     const url = new URL(`/session/${modePath}/${encodeURIComponent(device.id)}`, window.location.origin);
     if (mode === 'vnc' && port && port !== 5900) url.searchParams.set('port', String(port));
@@ -396,14 +422,21 @@ export default function App() {
       // Fallback if popup blocker prevents new tab
       if (mode === 'vnc') handleConnectVNC(device, port || 5900);
       else if (mode === 'rdp') handleConnectWebRDP(device, port || 3389);
+      else if (mode === 'kvm') handleConnect(device, 'full', undefined, true);
       else handleConnect(device, mode);
     }
   };
 
-  const handleConnect = async (device: { id: string }, mode: 'full' | 'terminal' | 'ssh', displayIdx?: number) => {
+  const handleConnect = async (
+    device: { id: string },
+    mode: 'full' | 'terminal' | 'ssh',
+    displayIdx?: number,
+    inputOnly = false
+  ) => {
     try {
       if (displayIdx !== undefined) setInitialDisplay(displayIdx);
       else if (mode !== 'full') setInitialDisplay(0);
+      setActiveTicketInputOnly(inputOnly);
       const ticket = await fetchApi<ConnectTicketResponse>(`/api/devices/${device.id}/connect`, {
         method: 'POST',
         body: JSON.stringify({ mode }),
@@ -564,6 +597,7 @@ export default function App() {
           <RemoteDesktop
             ticket={activeTicket}
             initialDisplay={initialDisplay}
+            initialInputOnly={activeTicketInputOnly}
             onExit={exitSession}
           />
         </Suspense>
@@ -597,6 +631,8 @@ export default function App() {
         ? '系统原生 VNC'
         : sessionRoute.mode === 'rdp'
         ? '网页 RDP'
+        : sessionRoute.mode === 'kvm'
+        ? '纯键鼠 KVM'
         : sessionRoute.mode === 'ssh'
         ? 'SSH 密码终端'
         : sessionRoute.mode === 'terminal'
@@ -770,6 +806,7 @@ export default function App() {
                 { id: 'forwards', label: '端口穿透 (FRP)', icon: Network },
                 { id: 'services', label: '子服务域名', icon: Globe },
                 { id: 'relays', label: '中继与设置', icon: Server },
+                { id: 'agent', label: 'AI Agent', icon: Bot },
                 { id: 'audit', label: '连接审计', icon: History },
               ] as const
             ).map((item) => {
@@ -817,6 +854,7 @@ export default function App() {
             onRefresh={loadDevices}
             onAddDevice={() => setPairOpen(true)}
             onConnect={(dev, mode) => openSessionInNewTab(dev, mode)}
+            onConnectKVM={(dev) => openSessionInNewTab(dev, 'kvm')}
             onConnectVNC={(dev, port) => openSessionInNewTab(dev, 'vnc', port || 5900)}
             onConnectWebRDP={(dev, port) => openSessionInNewTab(dev, 'rdp', port || 3389)}
             onConnectRDP={(dev, port) => handleConnectRDP(dev, port || 3389)}
@@ -846,6 +884,12 @@ export default function App() {
         {tab === 'relays' && (
           <Suspense fallback={PanelFallback}>
             <RelayNodesPanel onToast={showToast} />
+          </Suspense>
+        )}
+
+        {tab === 'agent' && (
+          <Suspense fallback={PanelFallback}>
+            <AgentSkillPanel onToast={showToast} />
           </Suspense>
         )}
 
@@ -913,8 +957,10 @@ export default function App() {
           <RemoteDesktop
             ticket={activeTicket}
             initialDisplay={initialDisplay}
+            initialInputOnly={activeTicketInputOnly}
             onExit={() => {
               setActiveTicket(null);
+              setActiveTicketInputOnly(false);
               setInitialDisplay(0);
             }}
           />

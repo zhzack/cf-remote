@@ -19,8 +19,11 @@ import {
   Copy,
   ExternalLink,
   ArrowUpCircle,
+  Info,
+  Keyboard,
 } from 'lucide-react';
-import { DeviceItem } from '../types';
+import { DeviceItem, HardwareInfo } from '../types';
+import { DeviceDetailModal } from './DeviceDetailModal';
 
 interface Props {
   devices: DeviceItem[];
@@ -32,6 +35,7 @@ interface Props {
   onRefresh: () => void;
   onAddDevice: () => void;
   onConnect: (device: DeviceItem, mode: 'full' | 'terminal' | 'ssh') => void;
+  onConnectKVM: (device: DeviceItem) => void;
   onConnectVNC: (device: DeviceItem, port?: number) => void;
   onConnectWebRDP: (device: DeviceItem, port?: number) => void;
   onConnectRDP: (device: DeviceItem, port?: number) => void;
@@ -81,6 +85,35 @@ function isOlderVersion(cur: string, latest: string): boolean {
   return false;
 }
 
+function shortGpuName(raw: string): string {
+  return (raw || '')
+    .replace(/^NVIDIA\s+GeForce\s+/i, '')
+    .replace(/^NVIDIA\s+/i, '')
+    .replace(/^AMD\s+Radeon(?:\(TM\))?\s+/i, 'Radeon ')
+    .replace(/^Intel(?:\(R\))?\s+/i, 'Intel ')
+    .trim();
+}
+
+function formatMiniHardware(hw: HardwareInfo): string {
+  const parts: string[] = [];
+  if (typeof hw.cpu_usage_pct === 'number' && Number.isFinite(hw.cpu_usage_pct)) {
+    parts.push(`CPU ${Math.round(hw.cpu_usage_pct)}%`);
+  }
+  if (hw.mem_total_mb > 0) {
+    const usedG = (hw.mem_used_mb / 1024).toFixed(1);
+    const totalGNum = hw.mem_total_mb / 1024;
+    const totalG = totalGNum >= 10 ? String(Math.round(totalGNum)) : totalGNum.toFixed(1);
+    parts.push(`RAM ${usedG}/${totalG}G`);
+  }
+  if (hw.gpus && hw.gpus.length > 0 && hw.gpus[0]?.name) {
+    parts.push(shortGpuName(hw.gpus[0].name));
+  } else if (hw.cpu_model) {
+    const m = hw.cpu_model.match(/Apple\s+M\d[\w\s]*/i);
+    if (m) parts.push(m[0].trim());
+  }
+  return parts.join(' · ');
+}
+
 export const DeviceList: React.FC<Props> = ({
   devices,
   latestVersion = '',
@@ -91,6 +124,7 @@ export const DeviceList: React.FC<Props> = ({
   onRefresh,
   onAddDevice,
   onConnect,
+  onConnectKVM,
   onConnectVNC,
   onConnectWebRDP,
   onConnectRDP,
@@ -110,6 +144,7 @@ export const DeviceList: React.FC<Props> = ({
   const [editSshPort, setEditSshPort] = useState(22);
   const [copiedId, setCopiedId] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [detailTarget, setDetailTarget] = useState<{ id: string; tab: 'hardware' | 'creds' } | null>(null);
   const [lanProbe, setLanProbe] = useState<Record<string, { ip: string; rtt_ms: number; self?: boolean }>>({});
   const lanProbeBackoffUntilRef = useRef<number>(0);
 
@@ -405,6 +440,14 @@ export const DeviceList: React.FC<Props> = ({
 
                     <div className="flex items-center gap-1 shrink-0">
                       <button
+                        onClick={() => setDetailTarget({ id: d.id, tab: 'hardware' })}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/25 transition"
+                        title="查看硬件遥测与管理 SSH/RDP/VNC 加密账密"
+                      >
+                        <Info className="w-3 h-3" />
+                        详情
+                      </button>
+                      <button
                         onClick={() => startEdit(d)}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
                         title="编辑名称、专属域名与 SSH 端口"
@@ -428,6 +471,19 @@ export const DeviceList: React.FC<Props> = ({
                       </button>
                     </div>
                   </div>
+
+                  {/* Compact mini hardware telemetry line */}
+                  {d.hardware && !isEditing && (
+                    <button
+                      type="button"
+                      onClick={() => setDetailTarget({ id: d.id, tab: 'hardware' })}
+                      className="mt-2.5 w-full text-left flex items-center gap-1.5 rounded-lg border border-slate-800/90 bg-slate-900/75 hover:border-sky-500/40 hover:bg-slate-900 px-2.5 py-1.5 text-[11px] text-slate-300 font-mono transition"
+                      title="点击查看完整硬件与网络详情"
+                    >
+                      <Cpu className="w-3 h-3 text-sky-400 shrink-0" />
+                      <span className="truncate">{formatMiniHardware(d.hardware)}</span>
+                    </button>
+                  )}
 
                   {/* Dedicated domain row */}
                   {d.domain && !isEditing && (
@@ -544,14 +600,25 @@ export const DeviceList: React.FC<Props> = ({
                 {/* Action buttons (only show Native VNC when target device actually has port 5900 open!) */}
                 <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
                   {d.has_display && (
-                    <button
-                      disabled={!d.online}
-                      onClick={() => onConnect(d, 'full')}
-                      className="flex-1 min-w-[72px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
-                    >
-                      <Monitor className="w-3.5 h-3.5" />
-                      桌面
-                    </button>
+                    <>
+                      <button
+                        disabled={!d.online}
+                        onClick={() => onConnect(d, 'full')}
+                        className="flex-1 min-w-[72px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
+                      >
+                        <Monitor className="w-3.5 h-3.5" />
+                        桌面
+                      </button>
+                      <button
+                        disabled={!d.online}
+                        onClick={() => onConnectKVM(d)}
+                        className="inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl border border-sky-500/35 bg-sky-500/15 hover:bg-sky-500/25 disabled:border-slate-800 disabled:bg-slate-800 disabled:text-slate-500 text-sky-200 text-xs font-medium transition"
+                        title="纯键鼠 KVM 控制模式（0 Mbps 视频流量，仅操控鼠标键盘）"
+                      >
+                        <Keyboard className="w-3.5 h-3.5" />
+                        纯键鼠
+                      </button>
+                    </>
                   )}
                   {d.has_rdp && (
                     <>
@@ -608,6 +675,22 @@ export const DeviceList: React.FC<Props> = ({
           })}
         </div>
       )}
+
+      {detailTarget && (() => {
+        const activeDev = devices.find((x) => x.id === detailTarget.id);
+        if (!activeDev) return null;
+        return (
+          <DeviceDetailModal
+            device={activeDev}
+            initialTab={detailTarget.tab}
+            latestVersion={latestVersion}
+            onClose={() => setDetailTarget(null)}
+            onPushUpdate={onPushUpdate}
+            onCredentialsChanged={onRefresh}
+            onToast={onToast}
+          />
+        );
+      })()}
     </div>
   );
 };

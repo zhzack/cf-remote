@@ -21,6 +21,7 @@ type PeerSession struct {
 	ctrlDC        *webrtc.DataChannel
 	termDC        *webrtc.DataChannel
 	videoStreamer *VideoStreamer
+	audioStreamer *AudioStreamer
 	term          TerminalBackend
 	termViaWSS    bool
 	remoteDescSet bool
@@ -36,12 +37,12 @@ type PeerSession struct {
 
 func (ps *PeerSession) allowsDesktop() bool {
 	m := strings.ToLower(strings.TrimSpace(ps.Mode))
-	return m == "" || m == "desktop" || m == "full"
+	return m == "" || m == "desktop" || m == "full" || m == "kvm" || m == "input"
 }
 
 func (ps *PeerSession) allowsTerminal() bool {
 	m := strings.ToLower(strings.TrimSpace(ps.Mode))
-	return m == "" || m == "desktop" || m == "full" || m == "terminal" || m == "ssh"
+	return m == "" || m == "desktop" || m == "full" || m == "kvm" || m == "input" || m == "terminal" || m == "ssh"
 }
 
 func (ps *PeerSession) allowsTCPTunnel() bool {
@@ -98,8 +99,28 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 		}
 	}
 
+	var audioTrack *webrtc.TrackLocalStaticSample
+	if ps.allowsDesktop() {
+		audioTrack, err = webrtc.NewTrackLocalStaticSample(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2},
+			"audio",
+			"cf-remote",
+		)
+		if err == nil {
+			if _, addErr := pc.AddTrack(audioTrack); addErr != nil {
+				audioTrack = nil
+			}
+		}
+	}
+
 	ps.videoStreamer = NewVideoStreamer(videoTrack, func(v interface{}) {
 		ps.sendControl(v)
+	})
+	if m := strings.ToLower(strings.TrimSpace(mode)); m == "kvm" || m == "input" {
+		ps.videoStreamer.SetInitialPaused(true)
+	}
+	ps.audioStreamer = NewAudioStreamer(audioTrack, func(mode string, active bool, errMsg string) {
+		ps.sendAudioStatus(mode, active, errMsg)
 	})
 
 	pc.OnICECandidate(func(c *webrtc.ICECandidate) {
@@ -125,7 +146,7 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
 		label := dc.Label()
 		switch label {
-		case "control":
+		case "control", "ctrl":
 			if !ps.allowsDesktop() {
 				log.Printf("[RTC] Rejected control channel in mode=%q (session=%s)", ps.Mode, ps.SessionID)
 				_ = dc.Close()
@@ -283,16 +304,54 @@ func (ps *PeerSession) execInput(msg ControlMessage) {
 	}
 }
 
+func (ps *PeerSession) SetInitialPaused(paused bool) {
+	if ps.videoStreamer != nil {
+		ps.videoStreamer.SetInitialPaused(paused)
+	}
+}
+
+func (ps *PeerSession) sendAudioStatus(mode string, active bool, errMsg string) {
+	payload := map[string]interface{}{
+		"t":      "audio_status",
+		"type":   "audio_status",
+		"mode":   mode,
+		"active": active,
+		"error":  errMsg,
+	}
+	ps.sendControl(payload)
+}
+
+func (ps *PeerSession) handleAudioConfig(mode string) {
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "off"
+	}
+	if ps.audioStreamer == nil {
+		ps.sendAudioStatus(mode, false, "audio streamer unavailable")
+		return
+	}
+	active, err := ps.audioStreamer.SetMode(mode)
+	errMsg := ""
+	if err != nil {
+		errMsg = err.Error()
+	}
+	ps.sendAudioStatus(mode, active, errMsg)
+}
+
 func (ps *PeerSession) handleControlMessage(raw []byte) {
 	var msg ControlMessage
 	if err := json.Unmarshal(raw, &msg); err != nil {
 		return
 	}
-	switch msg.T {
+	kind := msg.T
+	if kind == "" {
+		kind = msg.Type
+	}
+	switch kind {
 	case "ping":
 		ps.sendControl(map[string]interface{}{"t": "pong", "ts": msg.TS})
-	case "video_cfg":
-		cfg := DefaultVideoConfig()
+	case "video_cfg", "video_config":
+		cfg := ps.videoStreamer.GetConfig()
 		if msg.Mode != "" {
 			cfg.Mode = msg.Mode
 		}
@@ -305,14 +364,21 @@ func (ps *PeerSession) handleControlMessage(raw []byte) {
 		if msg.Scale > 0 {
 			cfg.Scale = msg.Scale
 		}
-		cfg.Display = msg.Display
+		if msg.Display != nil {
+			cfg.Display = *msg.Display
+		}
 		if msg.Enabled != nil {
 			cfg.Enabled = *msg.Enabled
+		}
+		if msg.Paused != nil {
+			cfg.Paused = *msg.Paused
 		}
 		ps.mu.Lock()
 		ps.displayIdx = cfg.Display
 		ps.mu.Unlock()
-		go ps.videoStreamer.UpdateConfig(cfg)
+		go ps.videoStreamer.ApplyConfig(cfg)
+	case "audio_config", "audio_cfg":
+		go ps.handleAudioConfig(msg.Mode)
 	case "mouse_move":
 		// Latest-only coalescing: drop stale intermediate move so cursor latency stays near 0ms
 		select {
@@ -496,6 +562,7 @@ func (ps *PeerSession) Close() {
 	p := ps.term
 	ps.term = nil
 	vs := ps.videoStreamer
+	as := ps.audioStreamer
 	pc := ps.pc
 	onClose := ps.onClose
 	ps.mu.Unlock()
@@ -505,6 +572,9 @@ func (ps *PeerSession) Close() {
 	}
 	if vs != nil {
 		vs.Stop()
+	}
+	if as != nil {
+		as.Stop()
 	}
 	if p != nil {
 		_ = p.Close()

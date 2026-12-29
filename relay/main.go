@@ -321,6 +321,64 @@ func main() {
 		handleSSHDeploy(hub, w, r)
 	})
 
+	// Remote non-interactive command execution on an online Agent
+	mux.HandleFunc("/internal/exec", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternalPost(w, r, 1<<20) {
+			return
+		}
+		var req struct {
+			DeviceID   string `json:"device_id"`
+			OwnerID    string `json:"owner_id,omitempty"`
+			Cmd        string `json:"cmd"`
+			Shell      string `json:"shell,omitempty"`
+			Cwd        string `json:"cwd,omitempty"`
+			TimeoutSec int    `json:"timeout_sec,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, `{"ok":false,"error":"invalid request body"}`, http.StatusBadRequest)
+			return
+		}
+		if req.DeviceID == "" {
+			req.DeviceID = r.URL.Query().Get("device_id")
+		}
+		if req.DeviceID == "" || strings.TrimSpace(req.Cmd) == "" {
+			http.Error(w, `{"ok":false,"error":"missing device_id or cmd"}`, http.StatusBadRequest)
+			return
+		}
+		timeoutSec := req.TimeoutSec
+		if timeoutSec == 0 {
+			timeoutSec = 20
+		} else if timeoutSec < 1 {
+			timeoutSec = 1
+		} else if timeoutSec > 60 {
+			timeoutSec = 60
+		}
+		payload, _ := json.Marshal(map[string]interface{}{
+			"cmd":         req.Cmd,
+			"shell":       req.Shell,
+			"cwd":         req.Cwd,
+			"timeout_sec": timeoutSec,
+		})
+		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutSec+5)*time.Second)
+		defer cancel()
+
+		respPayload, err := hub.ExecOnAgent(ctx, req.DeviceID, req.OwnerID, payload)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			status := http.StatusBadGateway
+			if err == context.DeadlineExceeded {
+				status = http.StatusGatewayTimeout
+			}
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"ok":    false,
+				"error": err.Error(),
+			})
+			return
+		}
+		_, _ = w.Write(respPayload)
+	})
+
 	// Browser Web RDP (Guacamole FreeRDP2 over 23ms direct WebRTC UDP or WSS fallback)
 	mux.HandleFunc("/internal/web-rdp/offer", func(w http.ResponseWriter, r *http.Request) {
 		if !requireInternalPost(w, r, 1<<20) {
@@ -407,6 +465,10 @@ func main() {
 			case "http_proxy_resp":
 				if msg.ReqID != "" {
 					hub.HandleHTTPProxyResp(agent.DeviceID, msg.ReqID, msg.Payload)
+				}
+			case "exec_result":
+				if msg.ReqID != "" {
+					hub.HandleExecResult(agent.DeviceID, msg.ReqID, msg.Payload)
 				}
 			case "ssh_tcp_data", "ssh_tcp_close":
 				if msg.ReqID != "" {

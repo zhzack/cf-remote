@@ -14,6 +14,15 @@ export interface VideoStats {
   route: ConnectionRoute;
 }
 
+export type AudioMode = 'off' | 'system' | 'mic' | 'both';
+
+export interface AudioStatusPayload {
+  mode?: AudioMode | string;
+  active?: boolean;
+  error?: string;
+  message?: string;
+}
+
 export interface VideoQualityPreset {
   mode: 'auto' | 'h264' | 'jpeg';
   fps: number;
@@ -21,6 +30,7 @@ export interface VideoQualityPreset {
   scale: number;
   display: number;
   enabled: boolean;
+  paused?: boolean;
 }
 
 export interface SSHOpenOptions {
@@ -45,6 +55,9 @@ interface PendingFrame {
 export interface RemoteSessionCallbacks {
   onStateChange?: (state: ConnectionRoute, detail?: string) => void;
   onVideoStream?: (stream: MediaStream) => void;
+  onAudioStream?: (stream: MediaStream) => void;
+  onAudioStatus?: (status: AudioStatusPayload) => void;
+  onControlOpen?: () => void;
   onJpegFrame?: (bitmap: ImageBitmap, width: number, height: number) => void;
   onVideoStats?: (stats: VideoStats) => void;
   onPeerSysInfo?: (screens: ScreenDesc[]) => void;
@@ -207,19 +220,20 @@ export class RemoteRTCClient {
 
     if (this.ticket.mode === 'full') {
       pc.addTransceiver('video', { direction: 'recvonly' });
+      pc.addTransceiver('audio', { direction: 'recvonly' });
     }
 
     pc.ontrack = (ev) => {
-      // Minimize WebRTC video jitter buffer delay for ultra-responsive remote desktop control
+      // Minimize WebRTC jitter buffer delay for ultra-responsive remote desktop & live audio
       try {
         const rx = ev.receiver as any;
         if (rx && 'playoutDelayHint' in rx) rx.playoutDelayHint = 0;
         if (rx && 'jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
       } catch {}
-      if (ev.streams && ev.streams[0]) {
-        this.cb.onVideoStream?.(ev.streams[0]);
+      const stream = ev.streams && ev.streams[0] ? ev.streams[0] : new MediaStream([ev.track]);
+      if (ev.track.kind === 'audio') {
+        this.cb.onAudioStream?.(stream);
       } else {
-        const stream = new MediaStream([ev.track]);
         this.cb.onVideoStream?.(stream);
       }
     };
@@ -253,18 +267,27 @@ export class RemoteRTCClient {
     this.ctrlDC = ctrlDC;
     ctrlDC.onopen = () => {
       this.startTimers();
+      this.cb.onControlOpen?.();
     };
     ctrlDC.onmessage = (ev) => {
       try {
         const msg = JSON.parse(String(ev.data));
-        if (msg.t === 'pong' && typeof msg.ts === 'number') {
+        const kind = msg.t || msg.type;
+        if (kind === 'pong' && typeof msg.ts === 'number') {
           this.currentStats.rttMs = Math.max(1, Date.now() - msg.ts);
           this.emitStats();
-        } else if (msg.t === 'video_info') {
+        } else if (kind === 'video_info') {
           this.currentStats.engine = msg.engine || 'jpeg';
           this.currentStats.width = msg.width || 0;
           this.currentStats.height = msg.height || 0;
           this.emitStats();
+        } else if (kind === 'audio_status') {
+          this.cb.onAudioStatus?.({
+            mode: msg.mode,
+            active: msg.active,
+            error: msg.error,
+            message: msg.message || msg.detail,
+          });
         }
       } catch {}
     };
@@ -514,7 +537,22 @@ export class RemoteRTCClient {
   }
 
   public updateVideoConfig(cfg: VideoQualityPreset) {
-    this.sendControl({ t: 'video_cfg', ...cfg });
+    const paused = Boolean(cfg.paused);
+    this.sendControl({
+      t: 'video_cfg',
+      type: 'video_config',
+      ...cfg,
+      enabled: paused ? false : cfg.enabled,
+      paused,
+    });
+  }
+
+  public sendAudioConfig(mode: AudioMode) {
+    this.sendControl({
+      t: 'audio_config',
+      type: 'audio_config',
+      mode,
+    });
   }
 
   public sendMouseMove(x: number, y: number) {

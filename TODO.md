@@ -1,6 +1,12 @@
 # cf-remote 规划与待办事项 (TODO)
 
-## 近期已完成 (v0.5.0 – v0.5.4)
+## 近期已完成 (v0.5.0 – v0.5.5)
+- [x] **全平台实时音频（系统声音 + 远端麦克风）与网页 RDP 音频 (`v0.5.5`)**：
+  - WebRTC 桌面新增 Pion Opus 音频轨，支持自由切换「静音 / 系统声音 / 远端麦克风 / 混合」（Windows WASAPI Loopback + DirectShow 麦克风、Linux Pulse/PipeWire、macOS AVFoundation）；
+  - 网页 RDP 默认开启 `guacd` `audio/L16` 音频回传与浏览器 `AudioContext` 一键解锁。
+- [x] **无画面纯键鼠 KVM 模式 (`v0.5.5`)**：支持 `/session/kvm/:id` 直达或桌面顶栏一键切换「仅键鼠」，立即停掉远端视频采集编码（0 视频带宽 / 0 编码 CPU），前端切为 PointerLock 相对触控板 + 全键盘捕获面板。
+- [x] **设备详情与实时硬件监控 (`v0.5.5`)**：跨平台采集 CPU 型号/负载、RAM/磁盘占用、GPU 型号/显存与运行时长，设备详情弹窗一站式查看硬件并加密管理 SSH / RDP / VNC 账密。
+- [x] **AI Agent 调度 API 与一键 Skill 生成器 (`v0.5.5`)**：新增 `api_tokens`（`cfr_pat_...` 哈希存储与权限粒度）、`/api/agent-api/*` 跨网免密命令执行引擎 (`exec_cmd` / `/internal/exec`) 与账号页一键生成标准 `SKILL.md`。
 - [x] **网页端原生 RDP（Web RDP / Guacamole FreeRDP2 + 23ms WebRTC 直连）**：
   - 国内阿里云 ECS 部署轻量无状态 `guacd`（`127.0.0.1:4822`，空闲仅 ~10 MB 内存），`remote-relay` 内置 `pion/webrtc/v4` 直连 UDP (`49200-49350`) + WSS 自动兜底双模桥接。
   - 前端懒加载 `guacamole-common-js` (`guac` chunk 23.5 KB gzip) + `RemoteRDP.tsx`，支持动态分辨率自适应 (`display-update`)、双向剪贴板、自动隐藏顶栏 (`Ctrl+Alt+H`)、脱离控制 (`Ctrl+Alt+Q`)、右下角实时遥测胶囊与 Cloudflare D1 AES-256-GCM 加密 RDP 凭据库免密秒连。

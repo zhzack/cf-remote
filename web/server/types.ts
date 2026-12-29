@@ -37,6 +37,36 @@ export interface ScreenDesc {
   height: number;
 }
 
+export interface GPUInfo {
+  name: string;
+  vram_mb?: number;
+  util_pct?: number;
+}
+
+export interface HardwareInfo {
+  cpu_model: string;
+  cpu_cores: number;
+  cpu_usage_pct: number;
+  mem_total_mb: number;
+  mem_used_mb: number;
+  disk_total_gb: number;
+  disk_used_gb: number;
+  uptime_sec: number;
+  gpus: GPUInfo[];
+}
+
+export interface ApiTokenRow {
+  id: string;
+  user_id: string;
+  name: string;
+  token_hash: string;
+  token_prefix: string;
+  scopes: string;
+  last_used_at: number;
+  expires_at: number;
+  created_at: number;
+}
+
 export interface DeviceRow {
   id: string;
   user_id: string;
@@ -61,6 +91,7 @@ export interface DeviceRow {
   ssh_creds_enc?: string;
   rdp_creds_enc?: string;
   screens_json: string;
+  hardware_json?: string;
   agent_version: string;
   last_seen_at: number;
   created_at: number;
@@ -128,5 +159,6 @@ export interface SysInfoPayload {
   has_rdp?: boolean;
   has_ffmpeg?: boolean;
   screens?: ScreenDesc[];
+  hardware?: HardwareInfo;
   agent_version?: string;
 }

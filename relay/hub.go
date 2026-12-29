@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -162,6 +163,11 @@ type httpProxyWaiter struct {
 	Ch       chan json.RawMessage
 }
 
+type execWaiter struct {
+	DeviceID string
+	Ch       chan json.RawMessage
+}
+
 type JumpDeployWaiter struct {
 	DeviceID string
 	OnLog    func(string)
@@ -185,6 +191,7 @@ type Hub struct {
 	agents      map[string]*AgentConn
 	sessions    map[string]*ClientConn
 	httpWaiters map[string]*httpProxyWaiter
+	execWaiters map[string]*execWaiter
 	sshStreams  map[string]*SSHTCPConn
 	jumpWaiters map[string]*JumpDeployWaiter
 }
@@ -194,6 +201,7 @@ func NewHub() *Hub {
 		agents:      make(map[string]*AgentConn),
 		sessions:    make(map[string]*ClientConn),
 		httpWaiters: make(map[string]*httpProxyWaiter),
+		execWaiters: make(map[string]*execWaiter),
 		sshStreams:  make(map[string]*SSHTCPConn),
 		jumpWaiters: make(map[string]*JumpDeployWaiter),
 	}
@@ -239,6 +247,13 @@ func (h *Hub) UnregisterAgent(a *AgentConn) {
 			delete(h.sshStreams, sid)
 		}
 	}
+	var affectedExec []chan json.RawMessage
+	for rid, ew := range h.execWaiters {
+		if ew.DeviceID == a.DeviceID {
+			affectedExec = append(affectedExec, ew.Ch)
+			delete(h.execWaiters, rid)
+		}
+	}
 	h.mu.Unlock()
 
 	for _, cl := range affected {
@@ -251,6 +266,9 @@ func (h *Hub) UnregisterAgent(a *AgentConn) {
 	}
 	for _, st := range affectedSSH {
 		_ = st.Close()
+	}
+	for _, ch := range affectedExec {
+		close(ch)
 	}
 }
 
@@ -426,6 +444,64 @@ func (h *Hub) HandleHTTPProxyResp(agentDeviceID, reqID string, payload json.RawM
 	if w == nil || w.DeviceID != agentDeviceID {
 		return
 	}
+	select {
+	case w.Ch <- payload:
+	default:
+	}
+}
+
+// ExecOnAgent dispatches an exec_cmd request to an online Agent and awaits its exec_result payload.
+func (h *Hub) ExecOnAgent(ctx context.Context, deviceID, ownerID string, payload json.RawMessage) (json.RawMessage, error) {
+	h.mu.RLock()
+	agent := h.agents[deviceID]
+	h.mu.RUnlock()
+	if agent == nil {
+		return nil, errors.New("device offline")
+	}
+	if ownerID != "" && agent.OwnerID != "" && agent.OwnerID != ownerID {
+		return nil, errors.New("forbidden: device owner mismatch")
+	}
+
+	reqID := randomID("exec_")
+	ch := make(chan json.RawMessage, 1)
+	h.mu.Lock()
+	h.execWaiters[reqID] = &execWaiter{DeviceID: deviceID, Ch: ch}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.execWaiters, reqID)
+		h.mu.Unlock()
+	}()
+
+	if err := agent.Send(SignalMessage{
+		Type:     "exec_cmd",
+		DeviceID: deviceID,
+		ReqID:    reqID,
+		Payload:  payload,
+	}); err != nil {
+		return nil, err
+	}
+
+	select {
+	case resp, ok := <-ch:
+		if !ok {
+			return nil, errors.New("agent disconnected")
+		}
+		return resp, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func (h *Hub) HandleExecResult(agentDeviceID, reqID string, payload json.RawMessage) {
+	h.mu.Lock()
+	w := h.execWaiters[reqID]
+	if w == nil || w.DeviceID != agentDeviceID {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.execWaiters, reqID)
+	h.mu.Unlock()
 	select {
 	case w.Ch <- payload:
 	default:

@@ -18,6 +18,8 @@ import {
   EyeOff,
   Trash2,
   Shield,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 // @ts-ignore - guacamole-common-js ESM default export
 import Guacamole from 'guacamole-common-js';
@@ -39,6 +41,7 @@ interface RDPPrefs {
   autoResize: boolean;
   colorDepth: 24 | 16;
   security: RdpSecurity;
+  enableAudio: boolean;
 }
 
 interface RDPCreds {
@@ -62,6 +65,7 @@ function loadRDPPrefs(): RDPPrefs {
         colorDepth: p.colorDepth === 16 ? 16 : 24,
         security:
           p.security === 'nla' || p.security === 'tls' || p.security === 'rdp' ? p.security : 'any',
+        enableAudio: p.enableAudio !== false,
       };
     }
   } catch {}
@@ -71,6 +75,7 @@ function loadRDPPrefs(): RDPPrefs {
     autoResize: true,
     colorDepth: 24,
     security: 'any',
+    enableAudio: true,
   };
 }
 
@@ -102,6 +107,7 @@ interface DualTunnelOptions {
   height: number;
   dpi: number;
   colorDepth: 24 | 16;
+  enableAudio: boolean;
   transportMode: 'auto' | 'rtc' | 'wss';
   onRoute: (route: RdpRoute, msg?: string) => void;
   onRxBytes: (bytes: number) => void;
@@ -215,6 +221,7 @@ function createDualTransportGuacTunnel(opts: DualTunnelOptions): any {
           dpi: opts.dpi,
           security: opts.creds.security,
           color_depth: opts.colorDepth,
+          enable_audio: opts.enableAudio,
         })
       );
       opts.onRoute('wss');
@@ -318,6 +325,7 @@ function createDualTransportGuacTunnel(opts: DualTunnelOptions): any {
           dpi: opts.dpi,
           security: opts.creds.security,
           color_depth: opts.colorDepth,
+          enable_audio: opts.enableAudio,
         }),
       }
     );
@@ -456,6 +464,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   const [autoResize, setAutoResize] = useState<boolean>(initialPrefs.autoResize);
   const [colorDepth, setColorDepth] = useState<24 | 16>(initialPrefs.colorDepth);
   const [security, setSecurity] = useState<RdpSecurity>(initialPrefs.security);
+  const [enableAudio, setEnableAudio] = useState<boolean>(initialPrefs.enableAudio);
   const [viewOnly, setViewOnly] = useState(false);
   const viewOnlyRef = useRef(false);
   viewOnlyRef.current = viewOnly;
@@ -480,10 +489,33 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
           autoResize,
           colorDepth,
           security,
+          enableAudio,
         })
       );
     } catch {}
-  }, [displayFit, transportMode, autoResize, colorDepth, security]);
+  }, [displayFit, transportMode, autoResize, colorDepth, security, enableAudio]);
+
+  const unlockBrowserAudio = useCallback(() => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        const ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        window.setTimeout(() => ctx.close().catch(() => {}), 300);
+      }
+      const guacCtx = (Guacamole as any)?.AudioContextFactory?.getAudioContext?.();
+      if (guacCtx && guacCtx.state === 'suspended') {
+        guacCtx.resume().catch(() => {});
+      }
+    } catch {}
+  }, []);
+
+  const handleToggleAudio = () => {
+    unlockBrowserAudio();
+    setEnableAudio((prev) => !prev);
+  };
 
   // Fit Guacamole display scale to stage container
   const updateDisplayScale = useCallback(() => {
@@ -634,6 +666,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       height: initialRes.height,
       dpi: Math.round(96 * (dpr > 1.25 ? 1.25 : 1)),
       colorDepth,
+      enableAudio,
       transportMode,
       onRoute: (r, msg) => {
         if (cancelled) return;
@@ -797,10 +830,11 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       clientRef.current = null;
       tunnelRef.current = null;
     };
-  }, [activeCreds, ticket.offer_url, ticket.ws_url, ticket.port, transportMode, colorDepth, reconnectSeq, autoResize, updateDisplayScale]);
+  }, [activeCreds, ticket.offer_url, ticket.ws_url, ticket.port, transportMode, colorDepth, enableAudio, reconnectSeq, autoResize, updateDisplayScale]);
 
   const handleSubmitCreds = async (e: React.FormEvent) => {
     e.preventDefault();
+    unlockBrowserAudio();
     const u = username.trim();
     const p = password;
     const d = domain.trim();
@@ -939,6 +973,19 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
               >
                 {viewOnly ? <Unlock className="w-3.5 h-3.5" /> : <Crosshair className="w-3.5 h-3.5" />}
                 {viewOnly ? '已脱离控制' : '控制中'}
+              </button>
+
+              <button
+                onClick={handleToggleAudio}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs transition ${
+                  enableAudio
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 hover:bg-emerald-500/30'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-400'
+                }`}
+                title="开启/关闭 RDP 远端系统音频（切换将重新协商音频通道）"
+              >
+                {enableAudio ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                {enableAudio ? '音频开' : '音频关'}
               </button>
 
               <button
@@ -1310,6 +1357,31 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                 立即同步
               </button>
             </div>
+          </div>
+
+          {/* Audio Toggle */}
+          <div className="flex items-center justify-between rounded-xl bg-slate-900/90 border border-slate-800 px-3 py-2">
+            <div className="flex items-center gap-2 text-xs text-slate-200">
+              {enableAudio ? (
+                <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+              ) : (
+                <VolumeX className="w-3.5 h-3.5 text-slate-500" />
+              )}
+              <div>
+                <div className="font-medium">RDP 远端音频播放</div>
+                <div className="text-[10px] text-slate-500">切换将自动重连并生效</div>
+              </div>
+            </div>
+            <button
+              onClick={handleToggleAudio}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition ${
+                enableAudio
+                  ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-300'
+              }`}
+            >
+              {enableAudio ? '已开启' : '已关闭'}
+            </button>
           </div>
 
           {/* Color depth & security */}

@@ -86,7 +86,19 @@ func (vs *VideoStreamer) SetDataChannel(dc *webrtc.DataChannel) {
 	vs.mu.Unlock()
 }
 
-func (vs *VideoStreamer) UpdateConfig(cfg VideoConfig) {
+func (vs *VideoStreamer) GetConfig() VideoConfig {
+	vs.mu.Lock()
+	defer vs.mu.Unlock()
+	return vs.cfg
+}
+
+func (vs *VideoStreamer) SetInitialPaused(paused bool) {
+	vs.mu.Lock()
+	vs.cfg.Paused = paused
+	vs.mu.Unlock()
+}
+
+func (vs *VideoStreamer) ApplyConfig(cfg VideoConfig) {
 	if cfg.FPS < 1 {
 		cfg.FPS = 1
 	}
@@ -110,6 +122,10 @@ func (vs *VideoStreamer) UpdateConfig(cfg VideoConfig) {
 	vs.cfg = cfg
 	vs.mu.Unlock()
 	vs.Restart()
+}
+
+func (vs *VideoStreamer) UpdateConfig(cfg VideoConfig) {
+	vs.ApplyConfig(cfg)
 }
 
 func (vs *VideoStreamer) Start() {
@@ -155,8 +171,12 @@ func (vs *VideoStreamer) Restart() {
 
 	vs.mu.Lock()
 	cfg := vs.cfg
-	if !cfg.Enabled {
+	if !cfg.Enabled || cfg.Paused {
 		vs.mu.Unlock()
+		if cfg.Paused {
+			log.Printf("[Video] Video capture paused (Input-Only KVM mode)")
+			vs.notifyInfo("paused", 0, 0, 0)
+		}
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())

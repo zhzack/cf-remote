@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS devices (
     ssh_creds_enc TEXT DEFAULT '',
     rdp_creds_enc TEXT DEFAULT '',
     screens_json TEXT DEFAULT '[]',
+    hardware_json TEXT DEFAULT '',
     agent_version TEXT DEFAULT '',
     last_seen_at INTEGER DEFAULT 0,
     created_at INTEGER NOT NULL,
@@ -116,3 +117,18 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS api_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    token_prefix TEXT NOT NULL,
+    scopes TEXT NOT NULL DEFAULT 'devices:read,devices:exec',
+    last_used_at INTEGER DEFAULT 0,
+    expires_at INTEGER DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);

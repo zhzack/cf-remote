@@ -18,9 +18,21 @@ import {
   Copy,
   Check,
   Laptop,
+  Volume2,
+  VolumeX,
+  Mic,
+  MousePointer2,
+  Video,
+  VideoOff,
 } from 'lucide-react';
 import { ConnectTicketResponse, ScreenDesc } from '../types';
-import { ConnectionRoute, RemoteRTCClient, VideoQualityPreset, VideoStats } from '../lib/rtcClient';
+import {
+  AudioMode,
+  ConnectionRoute,
+  RemoteRTCClient,
+  VideoQualityPreset,
+  VideoStats,
+} from '../lib/rtcClient';
 
 const RemoteTerminal = React.lazy(() =>
   import('./RemoteTerminal').then((m) => ({ default: m.RemoteTerminal }))
@@ -29,10 +41,23 @@ const RemoteTerminal = React.lazy(() =>
 interface Props {
   ticket: ConnectTicketResponse;
   initialDisplay?: number;
+  initialInputOnly?: boolean;
   onExit: () => void;
 }
 
-export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onExit }) => {
+const AUDIO_MODE_LABELS: Record<AudioMode, string> = {
+  off: '静音',
+  system: '系统声音',
+  mic: '远端麦克风',
+  both: '系统+麦',
+};
+
+export const RemoteDesktop: React.FC<Props> = ({
+  ticket,
+  initialDisplay = 0,
+  initialInputOnly = false,
+  onExit,
+}) => {
   const [route, setRoute] = useState<ConnectionRoute>('connecting');
   const [statusText, setStatusText] = useState('正在初始化连接...');
   const [errorMsg, setErrorMsg] = useState('');
@@ -76,13 +101,55 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     } catch {}
   };
 
+  // Input-Only KVM Mode (zero video traffic, pure mouse & keyboard control)
+  const [inputOnly, setInputOnly] = useState<boolean>(Boolean(initialInputOnly));
+  const inputOnlyRef = useRef<boolean>(inputOnly);
+  inputOnlyRef.current = inputOnly;
+  const [kvmSensitivity, setKvmSensitivity] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem('cf_remote_kvm_sens') || '1.2');
+      if (Number.isFinite(saved) && saved >= 0.5 && saved <= 2.5) return saved;
+    } catch {}
+    return 1.2;
+  });
+  const kvmSensitivityRef = useRef<number>(kvmSensitivity);
+  kvmSensitivityRef.current = kvmSensitivity;
+  const [pointerLocked, setPointerLocked] = useState<boolean>(false);
+  const pointerLockedRef = useRef<boolean>(false);
+  pointerLockedRef.current = pointerLocked;
+  const [kvmKeyCount, setKvmKeyCount] = useState<number>(0);
+  const [kvmMouseCount, setKvmMouseCount] = useState<number>(0);
+  const [kvmLastKey, setKvmLastKey] = useState<string>('');
+  const kvmPadRef = useRef<HTMLDivElement | null>(null);
+  const kvmDragRef = useRef<{ active: boolean; lastX: number; lastY: number; moved: number }>({
+    active: false,
+    lastX: 0,
+    lastY: 0,
+    moved: 0,
+  });
+
+  // Live Audio Streaming state (off | system | mic | both)
+  const [audioMode, setAudioMode] = useState<AudioMode>('off');
+  const audioModeRef = useRef<AudioMode>('off');
+  audioModeRef.current = audioMode;
+  const [audioVolume, setAudioVolume] = useState<number>(0.85);
+  const audioVolumeRef = useRef<number>(0.85);
+  audioVolumeRef.current = audioVolume;
+  const [audioStatusMsg, setAudioStatusMsg] = useState<string>('');
+  const [audioActive, setAudioActive] = useState<boolean>(false);
+  const [audioError, setAudioError] = useState<boolean>(false);
+  const [showAudioMenu, setShowAudioMenu] = useState<boolean>(false);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+
   const [videoPreset, setVideoPreset] = useState<VideoQualityPreset>({
     mode: 'auto',
     fps: 30,
     quality: 75,
     scale: 0.75,
     display: initialDisplay,
-    enabled: ticket.mode === 'full',
+    enabled: ticket.mode === 'full' && !initialInputOnly,
+    paused: Boolean(initialInputOnly),
   });
   const videoPresetRef = useRef<VideoQualityPreset>(videoPreset);
   videoPresetRef.current = videoPreset;
@@ -146,9 +213,9 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
   });
   const [paneSize, setPaneSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
-  // Auto-hide top HUD in desktop mode (default hidden; reveal via Ctrl+Alt+H or top pill)
-  const [hudVisible, setHudVisible] = useState<boolean>(ticket.mode !== 'full');
-  const [hudPinned, setHudPinned] = useState<boolean>(ticket.mode !== 'full');
+  // Auto-hide top HUD in desktop mode (default hidden; reveal via Ctrl+Alt+H or top pill; shown in KVM mode)
+  const [hudVisible, setHudVisible] = useState<boolean>(ticket.mode !== 'full' || Boolean(initialInputOnly));
+  const [hudPinned, setHudPinned] = useState<boolean>(ticket.mode !== 'full' || Boolean(initialInputOnly));
   const hudVisibleRef = useRef<boolean>(hudVisible);
   hudVisibleRef.current = hudVisible;
 
@@ -179,12 +246,21 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     if (!next) {
       releaseRemoteModifiers();
       desktopPaneRef.current?.blur();
+      kvmPadRef.current?.blur();
+      if (document.pointerLockElement) {
+        try {
+          document.exitPointerLock();
+        } catch {}
+      }
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
         setIsFullscreen(false);
       }
     } else {
-      setTimeout(() => desktopPaneRef.current?.focus(), 20);
+      setTimeout(() => {
+        if (inputOnlyRef.current) kvmPadRef.current?.focus();
+        else desktopPaneRef.current?.focus();
+      }, 20);
     }
   };
 
@@ -209,18 +285,47 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     return () => window.removeEventListener('keydown', onGlobalKeyDown, true);
   }, []);
 
-  // Keep fullscreen state synced with Esc and clear any pending touch long-press timer on unmount
+  // Keep fullscreen & pointer lock state synced with Esc and clear pending timers on unmount
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    const onPlChange = () => {
+      const locked = Boolean(kvmPadRef.current && document.pointerLockElement === kvmPadRef.current);
+      setPointerLocked(locked);
+      if (locked) {
+        kvmPadRef.current?.focus();
+      }
+    };
     document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('pointerlockchange', onPlChange);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('pointerlockchange', onPlChange);
+      if (document.pointerLockElement) {
+        try {
+          document.exitPointerLock();
+        } catch {}
+      }
       if (touchStateRef.current.longPressTimer) {
         window.clearTimeout(touchStateRef.current.longPressTimer);
         touchStateRef.current.longPressTimer = null;
       }
     };
   }, []);
+
+  // Sync audio element volume & mute state
+  useEffect(() => {
+    const el = audioElRef.current;
+    if (!el) return;
+    el.volume = Math.max(0, Math.min(1, audioVolume));
+    el.muted = audioMode === 'off';
+  }, [audioVolume, audioMode]);
+
+  // Persist KVM sensitivity
+  useEffect(() => {
+    try {
+      localStorage.setItem('cf_remote_kvm_sens', String(kvmSensitivity));
+    } catch {}
+  }, [kvmSensitivity]);
 
   // Track exact viewport pane dimensions so 'fit' mode never clips top/bottom and preserves pixel-accurate coordinates
   useEffect(() => {
@@ -248,6 +353,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
             activeNetKindRef.current = netKind;
             const cur = videoPresetRef.current;
             const saved = loadSavedProfile(netKind);
+            const paused = inputOnlyRef.current;
             const applied: VideoQualityPreset = saved
               ? {
                   ...cur,
@@ -256,17 +362,31 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
                   quality: saved.quality || (netKind === 'lan' ? 85 : 65),
                   scale: saved.scale || (netKind === 'lan' ? 0.85 : 0.65),
                   display: cur.display,
-                  enabled: true,
+                  enabled: !paused,
+                  paused,
                 }
               : netKind === 'lan'
-              ? { ...cur, fps: 60, quality: 85, scale: 0.85, display: cur.display, enabled: true }
-              : { ...cur, fps: 24, quality: 65, scale: 0.65, display: cur.display, enabled: true };
+              ? { ...cur, fps: 60, quality: 85, scale: 0.85, display: cur.display, enabled: !paused, paused }
+              : { ...cur, fps: 24, quality: 65, scale: 0.65, display: cur.display, enabled: !paused, paused };
             if (saved?.displayFit) {
               setDisplayFit(saved.displayFit);
             }
             setVideoPreset(applied);
             client.updateVideoConfig(applied);
           }
+        }
+      },
+      onControlOpen: () => {
+        const paused = inputOnlyRef.current;
+        const cur = {
+          ...videoPresetRef.current,
+          paused,
+          enabled: ticket.mode === 'full' && !paused,
+        };
+        setVideoPreset(cur);
+        client.updateVideoConfig(cur);
+        if (audioModeRef.current !== 'off') {
+          client.sendAudioConfig(audioModeRef.current);
         }
       },
       onPeerSysInfo: (sc) => {
@@ -277,6 +397,40 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           videoRef.current.play().catch(() => {});
+        }
+      },
+      onAudioStream: (stream) => {
+        audioStreamRef.current = stream;
+        const el = audioElRef.current;
+        if (el) {
+          el.srcObject = stream;
+          el.volume = audioVolumeRef.current;
+          el.muted = audioModeRef.current === 'off';
+          if (audioModeRef.current !== 'off') {
+            el.play().catch(() => {});
+          }
+        }
+      },
+      onAudioStatus: (st) => {
+        if (st.error) {
+          setAudioError(true);
+          setAudioActive(false);
+          setAudioStatusMsg(st.error);
+        } else {
+          setAudioError(false);
+          const isOn = st.active !== undefined ? Boolean(st.active) : st.mode !== 'off';
+          setAudioActive(isOn);
+          if (st.message) {
+            setAudioStatusMsg(st.message);
+          } else if (isOn) {
+            const label =
+              st.mode && st.mode in AUDIO_MODE_LABELS
+                ? AUDIO_MODE_LABELS[st.mode as AudioMode]
+                : AUDIO_MODE_LABELS[audioModeRef.current];
+            setAudioStatusMsg(`正在播放：${label}`);
+          } else {
+            setAudioStatusMsg('');
+          }
         }
       },
       onJpegFrame: (bitmap, w, h) => {
@@ -314,12 +468,60 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
   }, [ticket]);
 
   const applyVideoPreset = (next: Partial<VideoQualityPreset>) => {
-    const merged = { ...videoPresetRef.current, ...next };
+    const merged: VideoQualityPreset = {
+      ...videoPresetRef.current,
+      ...next,
+    };
+    if (next.paused !== undefined) {
+      merged.enabled = !next.paused;
+    }
     setVideoPreset(merged);
     clientRef.current?.updateVideoConfig(merged);
     if (activeNetKindRef.current) {
       saveProfile(activeNetKindRef.current, merged, displayFitRef.current);
     }
+  };
+
+  const selectAudioMode = (mode: AudioMode) => {
+    setAudioMode(mode);
+    audioModeRef.current = mode;
+    setAudioError(false);
+    setAudioActive(mode !== 'off');
+    setAudioStatusMsg(mode === 'off' ? '' : `正在请求远端「${AUDIO_MODE_LABELS[mode]}」音频流...`);
+    clientRef.current?.sendAudioConfig(mode);
+    // Unlock HTML5 audio playback directly inside user click gesture
+    const el = audioElRef.current;
+    if (el) {
+      if (audioStreamRef.current && el.srcObject !== audioStreamRef.current) {
+        el.srcObject = audioStreamRef.current;
+      }
+      el.volume = audioVolumeRef.current;
+      el.muted = mode === 'off';
+      if (mode !== 'off') {
+        el.play().catch(() => {});
+      }
+    }
+  };
+
+  const toggleInputOnly = (force?: boolean) => {
+    const next = force !== undefined ? force : !inputOnlyRef.current;
+    setInputOnly(next);
+    inputOnlyRef.current = next;
+    if (!next && document.pointerLockElement) {
+      try {
+        document.exitPointerLock();
+      } catch {}
+    }
+    if (next && activeView === 'terminal') {
+      setActiveView('desktop');
+    }
+    if (next) {
+      setHudVisible(true);
+      setTimeout(() => kvmPadRef.current?.focus(), 40);
+    } else {
+      setTimeout(() => desktopPaneRef.current?.focus(), 40);
+    }
+    applyVideoPreset({ paused: next, enabled: !next });
   };
 
   const applyDisplayFit = (nextFit: 'fit' | 'fill' | 'actual') => {
@@ -558,6 +760,199 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     }
     e.preventDefault();
     clientRef.current?.sendKey(e.code, e.key, true);
+    if (inputOnlyRef.current) {
+      setKvmKeyCount((c) => c + 1);
+      setKvmLastKey(e.key === ' ' ? 'Space' : e.key || e.code);
+    }
+  };
+
+  // Virtual KVM Pad handlers (Pointer Lock relative mouse + non-PointerLock drag/touchpad fallback)
+  const requestKvmPointerLock = () => {
+    if (!controlCapturedRef.current) {
+      toggleCaptureControl(true);
+    }
+    kvmPadRef.current?.focus();
+    try {
+      const el = kvmPadRef.current as any;
+      if (el && typeof el.requestPointerLock === 'function' && document.pointerLockElement !== el) {
+        const res = el.requestPointerLock();
+        if (res && typeof res.catch === 'function') {
+          res.catch(() => {});
+        }
+      }
+    } catch {}
+  };
+
+  const moveVirtualCursorByDelta = (dx: number, dy: number) => {
+    const sens = kvmSensitivityRef.current;
+    const baseW = Math.max(640, frameSize.w || 1920);
+    const baseH = Math.max(360, frameSize.h || 1080);
+    const cur = virtualCursorRef.current;
+    const nx = Math.min(1, Math.max(0, cur.x + (dx * sens) / baseW));
+    const ny = Math.min(1, Math.max(0, cur.y + (dy * sens) / baseH));
+    virtualCursorRef.current = { x: nx, y: ny };
+    setVirtualCursor({ x: nx, y: ny });
+    clientRef.current?.sendMouseMove(nx, ny);
+    setKvmMouseCount((c) => c + 1);
+  };
+
+  const handleKvmMouseMove = (e: React.MouseEvent) => {
+    if (!controlCapturedRef.current) return;
+    if (pointerLockedRef.current) {
+      if (e.movementX !== 0 || e.movementY !== 0) {
+        moveVirtualCursorByDelta(e.movementX, e.movementY);
+      }
+      return;
+    }
+    if (kvmDragRef.current.active) {
+      const dx = e.clientX - kvmDragRef.current.lastX;
+      const dy = e.clientY - kvmDragRef.current.lastY;
+      kvmDragRef.current.lastX = e.clientX;
+      kvmDragRef.current.lastY = e.clientY;
+      kvmDragRef.current.moved += Math.hypot(dx, dy);
+      if (dx !== 0 || dy !== 0) {
+        const padRect = kvmPadRef.current?.getBoundingClientRect();
+        const scaleW = padRect && padRect.width > 0 ? (frameSize.w || 1920) / padRect.width : 1.5;
+        const scaleH = padRect && padRect.height > 0 ? (frameSize.h || 1080) / padRect.height : 1.5;
+        moveVirtualCursorByDelta(dx * scaleW, dy * scaleH);
+      }
+    }
+  };
+
+  const handleKvmMouseDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    kvmPadRef.current?.focus();
+    if (!controlCapturedRef.current) {
+      toggleCaptureControl(true);
+      return;
+    }
+    if (pointerLockedRef.current) {
+      const cur = virtualCursorRef.current;
+      clientRef.current?.sendMouseButton(mapButton(e.button), true, cur.x, cur.y);
+      setKvmMouseCount((c) => c + 1);
+      return;
+    }
+    if (e.button === 2) {
+      const cur = virtualCursorRef.current;
+      clientRef.current?.sendMouseButton('right', true, cur.x, cur.y);
+      setKvmMouseCount((c) => c + 1);
+      return;
+    }
+    kvmDragRef.current = { active: true, lastX: e.clientX, lastY: e.clientY, moved: 0 };
+  };
+
+  const handleKvmMouseUp = (e: React.MouseEvent) => {
+    if (!controlCapturedRef.current) return;
+    e.preventDefault();
+    if (pointerLockedRef.current) {
+      const cur = virtualCursorRef.current;
+      clientRef.current?.sendMouseButton(mapButton(e.button), false, cur.x, cur.y);
+      return;
+    }
+    if (e.button === 2) {
+      const cur = virtualCursorRef.current;
+      clientRef.current?.sendMouseButton('right', false, cur.x, cur.y);
+      return;
+    }
+    const wasMoved = kvmDragRef.current.moved;
+    kvmDragRef.current.active = false;
+    // Simple click without dragging -> request Pointer Lock for full relative mouse control
+    if (wasMoved < 6) {
+      requestKvmPointerLock();
+    }
+  };
+
+  const handleKvmWheel = (e: React.WheelEvent) => {
+    if (!controlCapturedRef.current) return;
+    e.preventDefault();
+    const dy = e.deltaY > 0 ? -120 : e.deltaY < 0 ? 120 : 0;
+    const dx = e.deltaX > 0 ? 120 : e.deltaX < 0 ? -120 : 0;
+    clientRef.current?.sendMouseWheel(dx, dy);
+    setKvmMouseCount((c) => c + 1);
+  };
+
+  const handleKvmTouchStart = (e: React.TouchEvent) => {
+    if (!controlCapturedRef.current) return;
+    const ts = touchStateRef.current;
+    ts.count = e.touches.length;
+    ts.startTime = performance.now();
+    ts.moved = 0;
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      ts.startX = t.clientX;
+      ts.startY = t.clientY;
+      ts.lastX = t.clientX;
+      ts.lastY = t.clientY;
+      if (ts.startTime - ts.lastTapTime < 280) {
+        const cur = virtualCursorRef.current;
+        clientRef.current?.sendMouseButton('left', true, cur.x, cur.y);
+        ts.dragging = true;
+      }
+    } else if (e.touches.length === 2) {
+      if (ts.dragging) {
+        const cur = virtualCursorRef.current;
+        clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+        ts.dragging = false;
+      }
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      ts.lastX = midX;
+      ts.lastY = midY;
+    }
+  };
+
+  const handleKvmTouchMove = (e: React.TouchEvent) => {
+    if (!controlCapturedRef.current) return;
+    const ts = touchStateRef.current;
+    const rect = kvmPadRef.current?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return;
+
+    if (e.touches.length === 1) {
+      const t = e.touches[0];
+      const dx = t.clientX - ts.lastX;
+      const dy = t.clientY - ts.lastY;
+      ts.moved += Math.hypot(dx, dy);
+      ts.lastX = t.clientX;
+      ts.lastY = t.clientY;
+      const sens = kvmSensitivityRef.current;
+      const cur = virtualCursorRef.current;
+      updateVirtualCursor(cur.x + (dx * sens) / rect.width, cur.y + (dy * sens) / rect.height);
+      setKvmMouseCount((c) => c + 1);
+    } else if (e.touches.length === 2) {
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      const dy = midY - ts.lastY;
+      ts.moved += Math.hypot(midX - ts.lastX, dy);
+      ts.lastX = midX;
+      ts.lastY = midY;
+      if (Math.abs(dy) > 3) {
+        clientRef.current?.sendMouseWheel(0, dy > 0 ? 120 : -120);
+        setKvmMouseCount((c) => c + 1);
+      }
+    }
+  };
+
+  const handleKvmTouchEnd = (e: React.TouchEvent) => {
+    if (!controlCapturedRef.current) return;
+    const ts = touchStateRef.current;
+    const elapsed = performance.now() - ts.startTime;
+    const cur = virtualCursorRef.current;
+    if (ts.dragging && e.touches.length === 0) {
+      clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+      ts.dragging = false;
+      return;
+    }
+    if (e.touches.length === 0 && elapsed < 260 && ts.moved < 12) {
+      if (ts.count >= 2) {
+        clientRef.current?.sendMouseButton('right', true, cur.x, cur.y);
+        clientRef.current?.sendMouseButton('right', false, cur.x, cur.y);
+      } else {
+        clientRef.current?.sendMouseButton('left', true, cur.x, cur.y);
+        clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+        ts.lastTapTime = performance.now();
+      }
+      setKvmMouseCount((c) => c + 1);
+    }
   };
 
   const handleKeyUp = (e: React.KeyboardEvent) => {
@@ -621,6 +1016,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     setShowClipboard(false);
     setShowHotkeys(false);
     setShowNativeRemote(false);
+    setShowAudioMenu(false);
   };
 
   // Compute exact display frame box style so 'fit' shows 100% of screen without top/bottom clipping
@@ -643,10 +1039,21 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
     return { width: '100%', height: '100%' };
   })();
 
-  const effectiveHudShown = activeView === 'terminal' || hudPinned || hudVisible || showSettings || showClipboard || showHotkeys || showNativeRemote;
+  const effectiveHudShown =
+    activeView === 'terminal' ||
+    inputOnly ||
+    hudPinned ||
+    hudVisible ||
+    showSettings ||
+    showClipboard ||
+    showHotkeys ||
+    showNativeRemote ||
+    showAudioMenu;
 
   return (
     <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-[#060910] select-none overflow-hidden">
+      {/* Hidden live WebRTC audio player (system audio / remote mic) */}
+      <audio ref={audioElRef} autoPlay playsInline className="hidden" />
       {/* Subtle top-center pull-tab when HUD is hidden (click or press Ctrl+Alt+H to reveal) */}
       {!effectiveHudShown && (
         <button
@@ -740,6 +1147,63 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
 
         {/* Right tools */}
         <div className="flex items-center gap-1.5 shrink-0">
+          {/* Prominent Input-Only KVM Mode Toggle */}
+          {activeView !== 'terminal' && (
+            <button
+              onClick={() => toggleInputOnly()}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+                inputOnly
+                  ? 'border-emerald-500/50 bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
+                  : 'border-sky-500/35 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200'
+              }`}
+              title={
+                inputOnly
+                  ? '恢复远端桌面实时画面传输'
+                  : '暂停视频画面传输（0 Mbps 视频流量），切换为纯键鼠 KVM 控制模式'
+              }
+            >
+              {inputOnly ? (
+                <>
+                  <Video className="w-3.5 h-3.5" />
+                  <span>恢复画面</span>
+                </>
+              ) : (
+                <>
+                  <VideoOff className="w-3.5 h-3.5" />
+                  <span>仅键鼠</span>
+                </>
+              )}
+            </button>
+          )}
+
+          {/* Live Audio Pill / Dropdown (System Audio + Remote Mic) */}
+          {activeView !== 'terminal' && (
+            <button
+              onClick={() => {
+                const next = !showAudioMenu;
+                closeAllPopovers();
+                setShowAudioMenu(next);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+                audioMode !== 'off'
+                  ? audioError
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                    : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'border-slate-700/80 bg-slate-800 hover:bg-slate-700 text-slate-300'
+              }`}
+              title="远端实时声音（系统声音 / 远端麦克风 / 混音）"
+            >
+              {audioMode === 'off' ? (
+                <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+              ) : audioMode === 'mic' ? (
+                <Mic className="w-3.5 h-3.5" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5" />
+              )}
+              <span>{AUDIO_MODE_LABELS[audioMode]}</span>
+            </button>
+          )}
+
           {/* Capture / Release Control button (Ctrl+Alt+Q) */}
           {activeView !== 'terminal' && (
             <button
@@ -767,7 +1231,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           )}
 
           {/* Display fit switcher (fit / fill / 1:1) */}
-          {activeView !== 'terminal' && (
+          {activeView !== 'terminal' && !inputOnly && (
             <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-[11px]">
               {(
                 [
@@ -797,7 +1261,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           )}
 
           {/* Direct Quality / FPS pill */}
-          {activeView !== 'terminal' && (
+          {activeView !== 'terminal' && !inputOnly && (
             <button
               onClick={() => {
                 const next = !showSettings;
@@ -820,7 +1284,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
               <button
                 onClick={() => {
                   setActiveView('desktop');
-                  if (!videoPreset.enabled) applyVideoPreset({ enabled: true });
+                  if (!videoPreset.enabled && !inputOnlyRef.current) applyVideoPreset({ enabled: true });
                 }}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition ${
                   activeView === 'desktop' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
@@ -841,7 +1305,7 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
               <button
                 onClick={() => {
                   setActiveView('split');
-                  if (!videoPreset.enabled) applyVideoPreset({ enabled: true });
+                  if (!videoPreset.enabled && !inputOnlyRef.current) applyVideoPreset({ enabled: true });
                 }}
                 className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md transition ${
                   activeView === 'split' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
@@ -921,6 +1385,81 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           )}
         </div>
       </div>
+      )}
+
+      {/* Popover: Live Audio (System Audio + Remote Mic + Volume) */}
+      {showAudioMenu && (
+        <div className="absolute right-3 top-12 z-50 w-72 max-w-[94vw] rounded-xl border border-slate-700 bg-[#111929] p-3.5 shadow-2xl space-y-3 text-xs">
+          <div className="flex items-center justify-between font-medium text-white">
+            <span className="inline-flex items-center gap-1.5">
+              <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
+              远端实时音频传输
+            </span>
+            <button onClick={() => setShowAudioMenu(false)}>
+              <X className="w-3.5 h-3.5 text-slate-400" />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                { id: 'off', label: '静音' },
+                { id: 'system', label: '系统声音' },
+                { id: 'mic', label: '远端麦克风' },
+                { id: 'both', label: '系统+麦' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                onClick={() => selectAudioMode(opt.id)}
+                className={`py-1.5 px-2.5 rounded-lg border text-[11px] font-medium transition ${
+                  audioMode === opt.id
+                    ? opt.id === 'off'
+                      ? 'bg-slate-700 border-slate-500 text-white'
+                      : 'bg-emerald-600 border-emerald-500 text-white'
+                    : 'bg-slate-800/90 border-slate-700 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <span>播放音量</span>
+              <span className="font-mono text-slate-200">{Math.round(audioVolume * 100)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={audioVolume}
+              onChange={(e) => {
+                const v = parseFloat(e.target.value);
+                setAudioVolume(v);
+                audioVolumeRef.current = v;
+                if (audioElRef.current) audioElRef.current.volume = v;
+              }}
+              className="w-full accent-emerald-500 cursor-pointer"
+            />
+          </div>
+
+          {audioStatusMsg && (
+            <div
+              className={`rounded-lg border px-2.5 py-2 text-[11px] leading-relaxed ${
+                audioError
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                  : audioActive
+                  ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                  : 'border-slate-700 bg-slate-900 text-slate-300'
+              }`}
+            >
+              {audioStatusMsg}
+            </div>
+          )}
+        </div>
       )}
 
       {/* Popover: Native OS Remote (RDP 3389 / VNC 5900) */}
@@ -1184,6 +1723,27 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
           </div>
 
           <div>
+            <label className="block text-slate-400 mb-1">远端实时音频（系统声音 / 远端麦）</label>
+            <div className="grid grid-cols-4 gap-1">
+              {(['off', 'system', 'mic', 'both'] as const).map((m) => (
+                <button
+                  key={m}
+                  onClick={() => selectAudioMode(m)}
+                  className={`py-1 rounded border text-[11px] transition ${
+                    audioMode === m
+                      ? m === 'off'
+                        ? 'bg-slate-700 border-slate-500 text-white'
+                        : 'bg-emerald-600 border-emerald-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {AUDIO_MODE_LABELS[m]}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
             <label className="block text-slate-400 mb-1">编码引擎</label>
             <div className="grid grid-cols-3 gap-1.5">
               {(['auto', 'h264', 'jpeg'] as const).map((m) => (
@@ -1246,23 +1806,25 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
         {activeView !== 'terminal' && (
           <div
             ref={desktopPaneRef}
-            tabIndex={0}
-            onMouseMove={handleMouseMove}
-            onMouseDown={handleMouseDown}
-            onMouseUp={handleMouseUp}
-            onWheel={handleWheel}
+            tabIndex={inputOnly ? -1 : 0}
+            onMouseMove={inputOnly ? undefined : handleMouseMove}
+            onMouseDown={inputOnly ? undefined : handleMouseDown}
+            onMouseUp={inputOnly ? undefined : handleMouseUp}
+            onWheel={inputOnly ? undefined : handleWheel}
             onContextMenu={(e) => e.preventDefault()}
-            onKeyDown={handleKeyDown}
-            onKeyUp={handleKeyUp}
-            onTouchStart={handleTouchStart}
-            onTouchMove={handleTouchMove}
-            onTouchEnd={handleTouchEnd}
+            onKeyDown={inputOnly ? undefined : handleKeyDown}
+            onKeyUp={inputOnly ? undefined : handleKeyUp}
+            onTouchStart={inputOnly ? undefined : handleTouchStart}
+            onTouchMove={inputOnly ? undefined : handleTouchMove}
+            onTouchEnd={inputOnly ? undefined : handleTouchEnd}
             className={`${
               activeView === 'split'
                 ? 'flex-1 md:w-3/5 min-w-0 min-h-0 border-b md:border-b-0 md:border-r border-slate-800'
                 : 'flex-1 min-w-0 min-h-0'
             } relative flex ${
-              displayFit === 'actual' ? 'items-start justify-start overflow-auto' : 'items-center justify-center overflow-hidden'
+              !inputOnly && displayFit === 'actual'
+                ? 'items-start justify-start overflow-auto'
+                : 'items-center justify-center overflow-hidden'
             } bg-black outline-none touch-none cursor-default`}
           >
             {!isConnected && (
@@ -1272,7 +1834,8 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
               </div>
             )}
 
-            <div style={frameBoxStyle} className="relative">
+            {/* Keep video/canvas mounted (hidden in KVM mode) so resuming video is instantaneous */}
+            <div style={inputOnly ? undefined : frameBoxStyle} className={inputOnly ? 'hidden' : 'relative'}>
               <video
                 ref={videoRef}
                 autoPlay
@@ -1316,6 +1879,177 @@ export const RemoteDesktop: React.FC<Props> = ({ ticket, initialDisplay = 0, onE
                 </div>
               )}
             </div>
+
+            {/* Virtual KVM Touchpad & Keyboard Surface (Input-Only Mode) */}
+            {inputOnly && (
+              <div className="w-full h-full flex flex-col bg-[#080d18] p-4 sm:p-6 gap-4 overflow-hidden">
+                {/* KVM Telemetry Header */}
+                <div className="max-w-4xl w-full mx-auto flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-800 bg-[#0f1624]/90 px-4 py-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+                      <MousePointer2 className="w-4 h-4 text-sky-400" />
+                      {ticket.device.name}
+                    </span>
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[11px] font-medium">
+                      0 Mbps 视频 · 纯控制模式
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 font-mono text-[11px] text-emerald-300">
+                      RTT {stats.rttMs ? `${stats.rttMs}ms` : '--'}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 font-mono text-[11px] text-slate-400">
+                      远端 {frameSize.w}×{frameSize.h}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 font-mono text-[11px] text-slate-300">
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                      键盘 <span className="text-sky-300">{kvmKeyCount}</span>
+                    </span>
+                    <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
+                      鼠标 <span className="text-violet-300">{kvmMouseCount}</span>
+                    </span>
+                    {kvmLastKey && (
+                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-200">
+                        最近按键: {kvmLastKey}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Interactive Touchpad & Pointer-Lock Surface */}
+                <div
+                  ref={kvmPadRef}
+                  tabIndex={0}
+                  onMouseMove={handleKvmMouseMove}
+                  onMouseDown={handleKvmMouseDown}
+                  onMouseUp={handleKvmMouseUp}
+                  onWheel={handleKvmWheel}
+                  onKeyDown={handleKeyDown}
+                  onKeyUp={handleKeyUp}
+                  onTouchStart={handleKvmTouchStart}
+                  onTouchMove={handleKvmTouchMove}
+                  onTouchEnd={handleKvmTouchEnd}
+                  onContextMenu={(e) => e.preventDefault()}
+                  style={{
+                    backgroundImage:
+                      'radial-gradient(rgba(148, 163, 184, 0.14) 1px, transparent 1px)',
+                    backgroundSize: '22px 22px',
+                  }}
+                  className={`max-w-4xl w-full mx-auto flex-1 min-h-[220px] relative rounded-2xl border-2 transition outline-none overflow-hidden flex flex-col items-center justify-center ${
+                    pointerLocked
+                      ? 'border-emerald-500/70 bg-[#0b1424] shadow-[0_0_40px_rgba(16,185,129,0.12)] cursor-none'
+                      : 'border-slate-700/80 hover:border-sky-500/60 bg-[#0b1220] cursor-crosshair'
+                  }`}
+                >
+                  {/* Virtual Cursor Indicator */}
+                  <div
+                    style={{
+                      left: `${virtualCursor.x * 100}%`,
+                      top: `${virtualCursor.y * 100}%`,
+                    }}
+                    className="pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 z-10 transition-[left,top] duration-75"
+                  >
+                    <div
+                      className={`w-4 h-4 rounded-full border-2 ${
+                        pointerLocked
+                          ? 'border-emerald-400 bg-emerald-400/30 shadow-[0_0_12px_#34d399]'
+                          : 'border-sky-400 bg-sky-400/25 shadow-[0_0_10px_#38bdf8]'
+                      }`}
+                    />
+                  </div>
+
+                  {/* Center Guidance */}
+                  <div className="pointer-events-none text-center px-6 space-y-2.5">
+                    <div
+                      className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-medium ${
+                        pointerLocked
+                          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                          : 'border-sky-500/40 bg-sky-500/10 text-sky-200'
+                      }`}
+                    >
+                      <MousePointer2 className="w-3.5 h-3.5" />
+                      {pointerLocked
+                        ? '已锁定相对鼠标指针 — 按 Esc 或 Ctrl+Alt+Q 释放'
+                        : '点击此处锁定鼠标指针，或按住拖动 / 手机单指触控'}
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      所有键盘按键将实时直通远端 · 双指轻点 = 右键 · 双指上下滑动 = 滚轮
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500">
+                      虚拟光标位置 ({Math.round(virtualCursor.x * 100)}%, {Math.round(virtualCursor.y * 100)}%)
+                    </div>
+                  </div>
+                </div>
+
+                {/* KVM Quick Control Bar */}
+                <div className="max-w-4xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#0f1624]/90 px-4 py-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = virtualCursorRef.current;
+                        clientRef.current?.sendMouseButton('left', true, cur.x, cur.y);
+                        clientRef.current?.sendMouseButton('left', false, cur.x, cur.y);
+                        setKvmMouseCount((c) => c + 1);
+                        kvmPadRef.current?.focus();
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium transition"
+                    >
+                      左键
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const cur = virtualCursorRef.current;
+                        clientRef.current?.sendMouseButton('right', true, cur.x, cur.y);
+                        clientRef.current?.sendMouseButton('right', false, cur.x, cur.y);
+                        setKvmMouseCount((c) => c + 1);
+                        kvmPadRef.current?.focus();
+                      }}
+                      className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 font-medium transition"
+                    >
+                      右键
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => toggleInputOnly(false)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-medium transition"
+                    >
+                      <Video className="w-3.5 h-3.5" />
+                      恢复画面
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !showClipboard;
+                        closeAllPopovers();
+                        setShowClipboard(next);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 transition"
+                    >
+                      <Clipboard className="w-3.5 h-3.5" />
+                      剪贴板
+                    </button>
+                  </div>
+
+                  {/* Sensitivity Slider (0.5x - 2.5x) */}
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-[11px] text-slate-400 shrink-0">灵敏度</span>
+                    <input
+                      type="range"
+                      min={0.5}
+                      max={2.5}
+                      step={0.1}
+                      value={kvmSensitivity}
+                      onChange={(e) => setKvmSensitivity(parseFloat(e.target.value))}
+                      className="w-28 sm:w-36 accent-sky-500 cursor-pointer"
+                    />
+                    <span className="font-mono text-[11px] text-sky-300 w-9 text-right">
+                      {kvmSensitivity.toFixed(1)}x
+                    </span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

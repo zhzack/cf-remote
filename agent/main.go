@@ -340,6 +340,7 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 	go func() {
 		hb := time.NewTicker(20 * time.Second)
 		defer hb.Stop()
+		lastStatusPush := time.Now()
 		for {
 			select {
 			case <-hb.C:
@@ -354,16 +355,20 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 				}
 				sendSig(SignalMessage{Type: "heartbeat"})
 				cur := CollectSysInfo()
-				if len(cur.Screens) != lastScreenCount || cur.HasVNC != lastHasVNC || cur.HasFFmpeg != lastHasFFmpeg {
-					lastScreenCount = len(cur.Screens)
-					lastHasVNC = cur.HasVNC
-					lastHasFFmpeg = cur.HasFFmpeg
-					log.Printf("[Agent] Capabilities changed (screens=%d has_vnc=%v has_ffmpeg=%v), pushing updated status", lastScreenCount, lastHasVNC, lastHasFFmpeg)
+				capsChanged := len(cur.Screens) != lastScreenCount || cur.HasVNC != lastHasVNC || cur.HasFFmpeg != lastHasFFmpeg
+				if capsChanged || time.Since(lastStatusPush) >= 30*time.Second {
+					if capsChanged {
+						lastScreenCount = len(cur.Screens)
+						lastHasVNC = cur.HasVNC
+						lastHasFFmpeg = cur.HasFFmpeg
+						log.Printf("[Agent] Capabilities changed (screens=%d has_vnc=%v has_ffmpeg=%v), pushing updated status", lastScreenCount, lastHasVNC, lastHasFFmpeg)
+					}
+					lastStatusPush = time.Now()
 					sendSig(SignalMessage{
 						Type:    "status",
 						Payload: mustJSON(cur),
 					})
-					if lastScreenCount > 0 && !lastHasFFmpeg {
+					if capsChanged && lastScreenCount > 0 && !lastHasFFmpeg {
 						EnsureBundledFFmpegAsync(controlURL, func() {
 							sendSig(SignalMessage{
 								Type:    "status",
@@ -409,6 +414,9 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 			if err != nil {
 				sendSig(SignalMessage{Type: "error", SessionID: sid, Error: err.Error()})
 				continue
+			}
+			if p.Paused {
+				ps.SetInitialPaused(true)
 			}
 			globalActivePeerSessions.Add(1)
 			sessMu.Lock()
@@ -458,6 +466,9 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 
 		case "http_proxy_req":
 			go HandleHTTPProxyRequest(msg.ReqID, msg.Payload, sendSig)
+
+		case "exec_cmd":
+			go HandleExecCmd(msg.ReqID, msg.Payload, sendSig)
 
 		case "ssh_tcp_open", "ssh_tcp_data", "ssh_tcp_close":
 			sshTCP.HandleMessage(msg)

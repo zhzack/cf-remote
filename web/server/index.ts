@@ -7,6 +7,8 @@ import { installRouter } from './routes/install';
 import { relaysRouter } from './routes/relays';
 import { servicesRouter, handleSubdomainServiceProxy } from './routes/services';
 import { forwardsRouter } from './routes/forwards';
+import { tokensRouter } from './routes/tokens';
+import { agentApiRouter } from './routes/agentApi';
 import { getActiveRelayConfig } from './relayResolver';
 import { base64UrlToBytes } from './crypto';
 export { EdgeRelay } from './durable/EdgeRelay';
@@ -57,6 +59,7 @@ async function ensureSchema(db: D1Database) {
       has_display INTEGER DEFAULT 1,
       has_ffmpeg INTEGER DEFAULT 0,
       screens_json TEXT DEFAULT '[]',
+      hardware_json TEXT DEFAULT '',
       agent_version TEXT DEFAULT '',
       last_seen_at INTEGER DEFAULT 0,
       created_at INTEGER NOT NULL,
@@ -138,6 +141,19 @@ async function ensureSchema(db: D1Database) {
       created_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_audit_user ON audit_logs(user_id, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS api_tokens (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      token_prefix TEXT NOT NULL,
+      scopes TEXT NOT NULL DEFAULT 'devices:read,devices:exec',
+      last_used_at INTEGER DEFAULT 0,
+      expires_at INTEGER DEFAULT 0,
+      created_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash)`,
   ];
   for (const sql of statements) {
     try {
@@ -157,6 +173,7 @@ async function ensureSchema(db: D1Database) {
     `ALTER TABLE devices ADD COLUMN vnc_creds_enc TEXT DEFAULT ''`,
     `ALTER TABLE devices ADD COLUMN ssh_creds_enc TEXT DEFAULT ''`,
     `ALTER TABLE devices ADD COLUMN rdp_creds_enc TEXT DEFAULT ''`,
+    `ALTER TABLE devices ADD COLUMN hardware_json TEXT DEFAULT ''`,
     `ALTER TABLE pairing_codes ADD COLUMN device_slug TEXT DEFAULT ''`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_devices_slug ON devices(slug)`,
   ];
@@ -289,6 +306,8 @@ app.route('/api/devices', devicesRouter);
 app.route('/api/relays', relaysRouter);
 app.route('/api/services', servicesRouter);
 app.route('/api/forwards', forwardsRouter);
+app.route('/api/tokens', tokensRouter);
+app.route('/api/agent-api', agentApiRouter);
 
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
