@@ -488,6 +488,8 @@ devicesRouter.post('/agent-ticket', async (c) => {
     token,
     relay_ws_url: active.wsUrl,
     direct_ws_url: active.directWsUrl || '',
+    direct_tls_ws_url: active.directTlsWsUrl || '',
+    direct_tls_pin: active.directTlsPin || '',
     fallback_ws_url: getEmergencyDOWsUrl(origin),
     node_name: active.name,
     expires_at: exp * 1000,
@@ -581,6 +583,7 @@ devicesRouter.get('/resolve-ssh', async (c) => {
     ? `${origin.replace(/^http/, 'ws')}/api/edge-ws/ssh-tcp`
     : `${active.wsUrl}/ws/ssh-tcp`;
   const directWsUrl = !useEdgeDo && active.directWsUrl ? `${active.directWsUrl}/ws/ssh-tcp` : '';
+  const directTlsWsUrl = !useEdgeDo && active.directTlsWsUrl ? `${active.directTlsWsUrl}/ws/ssh-tcp` : '';
 
   // Also issue a P2P XTCP signaling ticket so tcp-proxy / rdp can punch direct China-to-China UDP/SCTP P2P first!
   const p2pSessionId = 'p2p_' + randomHex(6);
@@ -605,10 +608,13 @@ devicesRouter.get('/resolve-ssh', async (c) => {
     ssh_port: sshPort,
     ws_url: wsUrl,
     direct_ws_url: directWsUrl,
+    direct_tls_ws_url: directTlsWsUrl,
+    direct_tls_pin: !useEdgeDo ? active.directTlsPin : '',
     token,
     p2p_token: p2pToken,
     p2p_ws_base: useEdgeDo ? getEmergencyDOClientWsUrl(origin) : active.wsUrl,
     p2p_direct_ws: !useEdgeDo ? active.directWsUrl : '',
+    p2p_direct_tls_ws: !useEdgeDo ? active.directTlsWsUrl : '',
     ice_servers: iceServers,
   });
 });
@@ -1022,6 +1028,10 @@ devicesRouter.post('/:id/rdp-ticket', requireAuth, async (c) => {
     !useEdgeDo && active.directWsUrl
       ? `${active.directWsUrl}/ws/ssh-tcp?token=${encodeURIComponent(token)}&port=${port}`
       : '';
+  const directTlsWsUrl =
+    !useEdgeDo && active.directTlsWsUrl
+      ? `${active.directTlsWsUrl}/ws/ssh-tcp?token=${encodeURIComponent(token)}&port=${port}`
+      : '';
 
   const p2pSessionId = 'p2p_' + randomHex(6);
   const p2pToken = await signRelayTicket(
@@ -1048,8 +1058,11 @@ devicesRouter.post('/:id/rdp-ticket', requireAuth, async (c) => {
   const qs = new URLSearchParams({
     ws: wsUrl,
     direct_ws: directWsUrl,
+    direct_tls_ws: directTlsWsUrl,
+    tls_pin: !useEdgeDo ? active.directTlsPin : '',
     p2p_token: p2pToken,
     p2p_direct_ws: !useEdgeDo ? active.directWsUrl : '',
+    p2p_direct_tls_ws: !useEdgeDo ? active.directTlsWsUrl : '',
     p2p_ws: useEdgeDo ? getEmergencyDOClientWsUrl(origin) : active.wsUrl,
     device_id: row.id,
     lan_ips: lanIps.join(','),

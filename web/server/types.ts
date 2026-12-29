@@ -12,6 +12,8 @@ export interface Env {
   RELAY_HTTP_URL?: string;
   RELAY_WS_URL?: string;
   DIRECT_WS_URL?: string;
+  DIRECT_TLS_WS_URL?: string;
+  DIRECT_TLS_PIN?: string;
   TURN_HOST?: string;
   TURN_PORT?: string;
   RELAY_SECRET?: string;

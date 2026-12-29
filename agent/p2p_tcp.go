@@ -178,16 +178,16 @@ func (ps *PeerSession) attachAgentTCPDataChannel(dc *webrtc.DataChannel, label s
 // allowing the caller to fall back seamlessly to the 20ms direct domestic ECS relay.
 func BridgeConnOverP2PXTCP(
 	clientConn net.Conn,
-	directWSBase, fallbackWSBase, clientToken string,
+	directTLSBase, tlsPin, directWSBase, fallbackWSBase, clientToken string,
 	iceServers []ICEServerJSON,
 	remoteHost string,
 	remotePort int,
 ) error {
-	if clientToken == "" || (directWSBase == "" && fallbackWSBase == "") {
+	if clientToken == "" || (directTLSBase == "" && directWSBase == "" && fallbackWSBase == "") {
 		return errors.New("p2p signaling unavailable")
 	}
 
-	wsConn, err := dialClientSignaling(directWSBase, fallbackWSBase, clientToken)
+	wsConn, err := dialClientSignaling(directTLSBase, tlsPin, directWSBase, fallbackWSBase, clientToken)
 	if err != nil {
 		return fmt.Errorf("p2p signaling dial failed: %w", err)
 	}
@@ -202,10 +202,12 @@ func BridgeConnOverP2PXTCP(
 			stunOnly = append(stunOnly, webrtc.ICEServer{URLs: []string{u}})
 		}
 	}
-	// Prefer our own 20ms domestic ECS STUN (:3478) derived from directWSBase!
-	if directWSBase != "" {
-		if u, err := url.Parse(directWSBase); err == nil && u.Hostname() != "" {
-			addSTUN("stun:" + u.Hostname() + ":3478")
+	// Prefer our own 20ms domestic ECS STUN (:3478) derived from directTLSBase / directWSBase!
+	for _, base := range []string{directTLSBase, directWSBase} {
+		if base != "" {
+			if u, err := url.Parse(base); err == nil && u.Hostname() != "" {
+				addSTUN("stun:" + u.Hostname() + ":3478")
+			}
 		}
 	}
 	for _, s := range iceServers {
@@ -381,22 +383,21 @@ func BridgeConnOverP2PXTCP(
 	return nil
 }
 
-func dialClientSignaling(directBase, fallbackBase, token string) (*websocket.Conn, error) {
-	candidates := []struct {
+func dialClientSignaling(directTLSBase, tlsPin, directBase, fallbackBase, token string) (*websocket.Conn, error) {
+	type cand struct {
 		base   string
 		direct bool
-	}{}
-	if directBase != "" {
-		candidates = append(candidates, struct {
-			base   string
-			direct bool
-		}{directBase, true})
+		pin    string
 	}
-	if fallbackBase != "" && fallbackBase != directBase {
-		candidates = append(candidates, struct {
-			base   string
-			direct bool
-		}{fallbackBase, false})
+	var candidates []cand
+	if directTLSBase != "" && tlsPin != "" {
+		candidates = append(candidates, cand{directTLSBase, true, tlsPin})
+	}
+	if directBase != "" {
+		candidates = append(candidates, cand{directBase, true, ""})
+	}
+	if fallbackBase != "" && fallbackBase != directBase && fallbackBase != directTLSBase {
+		candidates = append(candidates, cand{fallbackBase, false, ""})
 	}
 	var lastErr error
 	for _, c := range candidates {
@@ -412,9 +413,19 @@ func dialClientSignaling(directBase, fallbackBase, token string) (*websocket.Con
 		q.Set("token", token)
 		u.RawQuery = q.Encode()
 
-		dialer := websocket.Dialer{HandshakeTimeout: 4 * time.Second}
-		if !c.direct {
-			dialer.Proxy = http.ProxyFromEnvironment
+		var dialer websocket.Dialer
+		if c.direct && c.pin != "" && strings.EqualFold(u.Scheme, "wss") {
+			d, err := NewPinnedDirectWSDialer(c.pin, 4*time.Second)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			dialer = d
+		} else {
+			dialer = websocket.Dialer{HandshakeTimeout: 4 * time.Second}
+			if !c.direct {
+				dialer.Proxy = http.ProxyFromEnvironment
+			}
 		}
 		conn, _, err := dialer.Dial(u.String(), nil)
 		if err == nil {

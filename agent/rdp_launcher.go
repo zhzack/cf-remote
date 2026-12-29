@@ -81,8 +81,11 @@ func RunOpenURL(rawURI string) error {
 	q := u.Query()
 	wsURL := strings.TrimSpace(q.Get("ws"))
 	directWSURL := strings.TrimSpace(q.Get("direct_ws"))
+	directTLSWSURL := strings.TrimSpace(q.Get("direct_tls_ws"))
+	tlsPin := strings.TrimSpace(q.Get("tls_pin"))
 	p2pToken := strings.TrimSpace(q.Get("p2p_token"))
 	p2pDirectWS := strings.TrimSpace(q.Get("p2p_direct_ws"))
+	p2pDirectTLSWS := strings.TrimSpace(q.Get("p2p_direct_tls_ws"))
 	p2pWS := strings.TrimSpace(q.Get("p2p_ws"))
 	deviceID := strings.TrimSpace(q.Get("device_id"))
 	lanPort, _ := strconv.Atoi(q.Get("lan_port"))
@@ -95,10 +98,12 @@ func RunOpenURL(rawURI string) error {
 
 	controlHost, rootDomain := allowedControlHostAndRoot()
 	for name, val := range map[string]string{
-		"ws":            wsURL,
-		"direct_ws":     directWSURL,
-		"p2p_ws":        p2pWS,
-		"p2p_direct_ws": p2pDirectWS,
+		"ws":                wsURL,
+		"direct_ws":         directWSURL,
+		"direct_tls_ws":     directTLSWSURL,
+		"p2p_ws":            p2pWS,
+		"p2p_direct_ws":     p2pDirectWS,
+		"p2p_direct_tls_ws": p2pDirectTLSWS,
 	} {
 		if err := validateOpenURLRelay(val, controlHost, rootDomain); err != nil {
 			return fmt.Errorf("rejected %s parameter: %w", name, err)
@@ -119,15 +124,15 @@ func RunOpenURL(rawURI string) error {
 		if remotePort <= 0 || remotePort > 65535 {
 			remotePort = 5900
 		}
-		return launchNativeTunnel("vnc", directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken, deviceID, lanIPs, lanPort, remotePort, username)
+		return launchNativeTunnel("vnc", directTLSWSURL, tlsPin, directWSURL, wsURL, p2pDirectTLSWS, p2pDirectWS, p2pWS, p2pToken, deviceID, lanIPs, lanPort, remotePort, username)
 	}
 	if remotePort <= 0 || remotePort > 65535 {
 		remotePort = 3389
 	}
-	return launchNativeTunnel("rdp", directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken, deviceID, lanIPs, lanPort, remotePort, username)
+	return launchNativeTunnel("rdp", directTLSWSURL, tlsPin, directWSURL, wsURL, p2pDirectTLSWS, p2pDirectWS, p2pWS, p2pToken, deviceID, lanIPs, lanPort, remotePort, username)
 }
 
-func launchNativeTunnel(proto, directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken, deviceID string, lanIPs []string, lanPort, remotePort int, username string) error {
+func launchNativeTunnel(proto, directTLSWSURL, tlsPin, directWSURL, wsURL, p2pDirectTLSWS, p2pDirectWS, p2pWS, p2pToken, deviceID string, lanIPs []string, lanPort, remotePort int, username string) error {
 	// Tier 1: Verified same-LAN direct TCP (1ms, gigabit)
 	if lanIP := probeVerifiedLAN(deviceID, lanIPs, lanPort); lanIP != "" {
 		addr := net.JoinHostPort(lanIP, strconv.Itoa(remotePort))
@@ -138,7 +143,7 @@ func launchNativeTunnel(proto, directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken,
 		}
 	}
 
-	if directWSURL == "" && wsURL == "" {
+	if directTLSWSURL == "" && directWSURL == "" && wsURL == "" {
 		return fmt.Errorf("missing ws tunnel URL and device not reachable on LAN")
 	}
 
@@ -166,13 +171,13 @@ func launchNativeTunnel(proto, directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken,
 			go func(c net.Conn) {
 				defer c.Close()
 				if p2pToken != "" {
-					if pErr := BridgeConnOverP2PXTCP(c, p2pDirectWS, p2pWS, p2pToken, nil, "127.0.0.1", remotePort); pErr == nil {
+					if pErr := BridgeConnOverP2PXTCP(c, p2pDirectTLSWS, tlsPin, p2pDirectWS, p2pWS, p2pToken, nil, "127.0.0.1", remotePort); pErr == nil {
 						return
 					} else {
-						log.Printf("[open-url] Tier-2 P2P XTCP fallback (%v), using Tier-3 direct domestic ECS", pErr)
+						log.Printf("[open-url] Tier-2 P2P XTCP fallback (%v), using Tier-3 pinned TLS domestic ECS", pErr)
 					}
 				}
-				bridgeDirectWSS(c, directWSURL, wsURL)
+				bridgeDirectWSS(c, directTLSWSURL, tlsPin, directWSURL, wsURL)
 			}(conn)
 		}
 	}()
@@ -182,8 +187,8 @@ func launchNativeTunnel(proto, directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken,
 	return err
 }
 
-func bridgeDirectWSS(clientConn net.Conn, directWSURL, fallbackWSURL string) {
-	wsConn, routeLabel, err := dialSSHTCPBest(directWSURL, fallbackWSURL, "", 0)
+func bridgeDirectWSS(clientConn net.Conn, directTLSWSURL, tlsPin, directWSURL, fallbackWSURL string) {
+	wsConn, routeLabel, err := dialSSHTCPBest(directTLSWSURL, tlsPin, directWSURL, fallbackWSURL, "", 0)
 	if err != nil {
 		log.Printf("[open-url] WSS dial failed: %v", err)
 		return

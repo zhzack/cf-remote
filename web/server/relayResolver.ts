@@ -7,6 +7,9 @@ export interface ActiveRelayConfig {
   wsUrl: string;
   directWsUrl: string;
   directHttpUrl: string;
+  directTlsWsUrl: string;
+  directTlsHttpUrl: string;
+  directTlsPin: string;
   turnHost: string;
   turnPort: string;
   relaySecret: string;
@@ -18,6 +21,14 @@ function buildDirectWsUrl(turnHost: string, envDirect?: string): string {
   if (envDirect) return envDirect.replace(/\/+$/, '');
   if (turnHost && /^\d+\.\d+\.\d+\.\d+$/.test(turnHost.trim())) {
     return `ws://${turnHost.trim()}:8001/_cf_remote`;
+  }
+  return '';
+}
+
+function buildDirectTlsWsUrl(turnHost: string, tlsPin?: string, envDirectTls?: string): string {
+  if (envDirectTls) return envDirectTls.replace(/\/+$/, '');
+  if (tlsPin && turnHost && /^\d+\.\d+\.\d+\.\d+$/.test(turnHost.trim())) {
+    return `wss://${turnHost.trim()}:8443/_cf_remote`;
   }
   return '';
 }
@@ -36,6 +47,8 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
     if (row) {
       const turnHost = row.turn_host || '';
       const directWsUrl = buildDirectWsUrl(turnHost, env.DIRECT_WS_URL);
+      const directTlsPin = (env.DIRECT_TLS_PIN || '').trim().toLowerCase();
+      const directTlsWsUrl = buildDirectTlsWsUrl(turnHost, directTlsPin, env.DIRECT_TLS_WS_URL);
       return {
         id: row.id,
         name: row.name,
@@ -43,6 +56,9 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
         wsUrl: row.ws_url.replace(/\/+$/, ''),
         directWsUrl,
         directHttpUrl: wsToHttpUrl(directWsUrl),
+        directTlsWsUrl,
+        directTlsHttpUrl: wsToHttpUrl(directTlsWsUrl),
+        directTlsPin,
         turnHost,
         turnPort: String(row.turn_port || 3478),
         relaySecret: row.relay_secret,
@@ -55,6 +71,8 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
   if (env.RELAY_HTTP_URL && env.RELAY_WS_URL) {
     const turnHost = env.TURN_HOST || '';
     const directWsUrl = buildDirectWsUrl(turnHost, env.DIRECT_WS_URL);
+    const directTlsPin = (env.DIRECT_TLS_PIN || '').trim().toLowerCase();
+    const directTlsWsUrl = buildDirectTlsWsUrl(turnHost, directTlsPin, env.DIRECT_TLS_WS_URL);
     return {
       id: 'default_env',
       name: '默认主中继 (Env)',
@@ -62,6 +80,9 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
       wsUrl: env.RELAY_WS_URL.replace(/\/+$/, ''),
       directWsUrl,
       directHttpUrl: wsToHttpUrl(directWsUrl),
+      directTlsWsUrl,
+      directTlsHttpUrl: wsToHttpUrl(directTlsWsUrl),
+      directTlsPin,
       turnHost,
       turnPort: env.TURN_PORT || '3478',
       relaySecret: env.RELAY_SECRET || 'rc_dev_relay_secret_change_me',
@@ -79,6 +100,9 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
     wsUrl: `${wsOrigin}/api/edge-ws`,
     directWsUrl: '',
     directHttpUrl: '',
+    directTlsWsUrl: '',
+    directTlsHttpUrl: '',
+    directTlsPin: '',
     turnHost: '',
     turnPort: '3478',
     relaySecret: env.RELAY_SECRET || 'rc_dev_relay_secret_change_me',

@@ -24,6 +24,7 @@ var (
 	otaMu            sync.Mutex
 	otaInFlight      bool
 	otaDirectDLBase  string
+	otaDirectTLSPin  string
 	otaBusyChecker   func() bool
 	otaForceCh       = make(chan struct{}, 1)
 	activeConfigPath string
@@ -48,6 +49,12 @@ func getActiveConfigPath() string {
 func SetOTADirectDLBase(base string) {
 	otaMu.Lock()
 	otaDirectDLBase = strings.TrimRight(strings.TrimSpace(base), "/")
+	otaMu.Unlock()
+}
+
+func SetOTADirectTLSPin(pin string) {
+	otaMu.Lock()
+	otaDirectTLSPin = strings.TrimSpace(pin)
 	otaMu.Unlock()
 }
 
@@ -190,16 +197,25 @@ func StartAutoOTAUpdater(controlURL string, stopCh <-chan struct{}) {
 	}()
 }
 
-func downloadAndVerifyAgentBinary(urlStr, tmpPath, expectedMinVer, expectedSHA256 string, directNoProxy, force bool) (string, error) {
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if directNoProxy {
-		tr.Proxy = nil
+func downloadAndVerifyAgentBinary(urlStr, tmpPath, expectedMinVer, expectedSHA256 string, directNoProxy bool, tlsPin string, force bool) (string, error) {
+	var client *http.Client
+	if directNoProxy && tlsPin != "" && strings.HasPrefix(strings.ToLower(urlStr), "https://") {
+		c, err := NewPinnedDirectHTTPClient(tlsPin, 2*time.Minute)
+		if err != nil {
+			return "", err
+		}
+		client = c
 	} else {
-		tr.Proxy = http.ProxyFromEnvironment
-	}
-	client := &http.Client{
-		Transport: tr,
-		Timeout:   2 * time.Minute,
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		if directNoProxy {
+			tr.Proxy = nil
+		} else {
+			tr.Proxy = http.ProxyFromEnvironment
+		}
+		client = &http.Client{
+			Transport: tr,
+			Timeout:   2 * time.Minute,
+		}
 	}
 
 	req, err := http.NewRequest("GET", urlStr, nil)
@@ -275,6 +291,7 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 	}
 	otaInFlight = true
 	savedDirect := otaDirectDLBase
+	savedTLSPin := otaDirectTLSPin
 	// Drain any stale force signal before starting
 	select {
 	case <-otaForceCh:
@@ -358,10 +375,19 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 	type dlCandidate struct {
 		url           string
 		directNoProxy bool
+		tlsPin        string
 		label         string
 	}
 	var candidates []dlCandidate
-	if directDLBase != "" {
+	if savedDirect != "" && savedTLSPin != "" && strings.HasPrefix(strings.ToLower(savedDirect), "https://") {
+		candidates = append(candidates, dlCandidate{
+			url:           savedDirect + "/" + asset,
+			directNoProxy: true,
+			tlsPin:        savedTLSPin,
+			label:         "domestic-pinned-TLS-ECS",
+		})
+	}
+	if directDLBase != "" && directDLBase != savedDirect {
 		candidates = append(candidates, dlCandidate{
 			url:           directDLBase + "/" + asset,
 			directNoProxy: true,
@@ -382,7 +408,7 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 	var dlErr error
 	for _, cand := range candidates {
 		log.Printf("[OTA] Downloading v%s -> v%s via %s (%s) ...", AgentVersion, targetVersion, cand.label, cand.url)
-		gotVer, dlErr = downloadAndVerifyAgentBinary(cand.url, tmpPath, targetVersion, expectedSHA, cand.directNoProxy, force)
+		gotVer, dlErr = downloadAndVerifyAgentBinary(cand.url, tmpPath, targetVersion, expectedSHA, cand.directNoProxy, cand.tlsPin, force)
 		if dlErr == nil {
 			log.Printf("[OTA] Verified v%s (SHA-256 OK) via %s!", gotVer, cand.label)
 			break

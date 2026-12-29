@@ -14,6 +14,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"sync"
@@ -181,9 +182,11 @@ func (vs *VideoStreamer) run(ctx context.Context, cfg VideoConfig) {
 	}
 	sc := screens[cfg.Display]
 
-	// On macOS, ffmpeg avfoundation probes audio/camera devices and triggers Microphone/Camera TCC popups.
-	// Use ffmpeg H.264 on Windows (gdigrab/ddagrab) and Linux (x11grab); on macOS use native screencapture JPEG (only uses Screen Recording).
-	useH264 := runtime.GOOS != "darwin" && (cfg.Mode == "h264" || cfg.Mode == "auto") && HasFFmpeg() && vs.videoTrack != nil
+	// Use bundled/system ffmpeg H.264 on ALL desktop platforms:
+	// - Windows: DXGI ddagrab + NVENC/AMF/QSV/libx264
+	// - macOS:   ScreenCaptureKit (cf-mac-capture) or screencapture pipe + Apple VideoToolbox HW H.264 (zero Microphone/Camera popups!)
+	// - Linux:   x11grab + libx264
+	useH264 := (cfg.Mode == "h264" || cfg.Mode == "auto") && HasFFmpeg() && vs.videoTrack != nil
 	if useH264 {
 		log.Printf("[Video] Starting H.264 ffmpeg stream display=%d (%dx%d) fps=%d scale=%.2f",
 			cfg.Display, sc.Width, sc.Height, cfg.FPS, cfg.Scale)
@@ -422,6 +425,45 @@ func detectWindowsFFmpegCaps(ffmpegBin string) (bool, string) {
 	return winCaps.ddagrab, winCaps.encoder
 }
 
+var (
+	darwinEncOnce sync.Once
+	darwinEncName = "libx264"
+)
+
+func detectDarwinFFmpegEncoder(ffmpegBin string) string {
+	darwinEncOnce.Do(func() {
+		if runtime.GOOS != "darwin" {
+			return
+		}
+		pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer pCancel()
+		pCmd := exec.CommandContext(pCtx, ffmpegBin,
+			"-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
+			"-frames:v", "1", "-pix_fmt", "yuv420p",
+			"-c:v", "h264_videotoolbox", "-realtime", "1",
+			"-f", "h264", "-",
+		)
+		if out, err := pCmd.Output(); err == nil && len(out) > 32 {
+			darwinEncName = "h264_videotoolbox"
+		}
+		log.Printf("[Video] macOS HW encoder probe: encoder=%s", darwinEncName)
+	})
+	return darwinEncName
+}
+
+func resolveMacCaptureHelper() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	p := filepath.Join(home, ".remote-agent", "bin", "cf-mac-capture")
+	if info, err := os.Stat(p); err == nil && !info.IsDir() {
+		return p
+	}
+	return ""
+}
+
 func computeH264Bitrate(quality, fps int) string {
 	kbps := 3000
 	switch {
@@ -466,6 +508,10 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 	encoderName := "libx264"
 	engineLabel := "h264"
 
+	var darwinCapCmd *exec.Cmd
+	var darwinFeedCancel context.CancelFunc
+	darwinPipeMode := "" // "sck" or "screencapture"
+
 	switch runtime.GOOS {
 	case "windows":
 		useDDA, hwEnc := detectWindowsFFmpegCaps(ffmpegBin)
@@ -487,6 +533,30 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 				"-offset_y", strconv.Itoa(sc.Y),
 				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 				"-i", "desktop",
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
+			)
+		}
+	case "darwin":
+		encoderName = detectDarwinFFmpegEncoder(ffmpegBin)
+		if sckBin := resolveMacCaptureHelper(); sckBin != "" {
+			darwinPipeMode = "sck"
+			darwinCapCmd = exec.CommandContext(ctx, sckBin,
+				strconv.Itoa(cfg.Display), strconv.Itoa(outW), strconv.Itoa(outH), fpsStr)
+			args = append(args,
+				"-f", "rawvideo",
+				"-pix_fmt", "bgra",
+				"-video_size", fmt.Sprintf("%dx%d", outW, outH),
+				"-framerate", fpsStr,
+				"-i", "pipe:0",
+				"-vf", "format=yuv420p",
+			)
+		} else {
+			darwinPipeMode = "screencapture"
+			args = append(args,
+				"-f", "image2pipe",
+				"-vcodec", "mjpeg",
+				"-framerate", fpsStr,
+				"-i", "pipe:0",
 				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
 			)
 		}
@@ -553,6 +623,21 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 			"-f", "h264",
 			"pipe:1",
 		)
+	case "h264_videotoolbox":
+		engineLabel = "h264-vt"
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-c:v", "h264_videotoolbox",
+			"-realtime", "1",
+			"-allow_sw", "1",
+			"-profile:v", "baseline",
+			"-b:v", bitrate,
+			"-maxrate", bitrate,
+			"-g", gop,
+			"-bf", "0",
+			"-f", "h264",
+			"pipe:1",
+		)
 	default:
 		engineLabel = "h264"
 		args = append(args,
@@ -576,6 +661,31 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 
 	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
 	setHiddenProcAttr(cmd)
+	var ffmpegStdin io.WriteCloser
+	if darwinPipeMode == "sck" && darwinCapCmd != nil {
+		capStdout, err := darwinCapCmd.StdoutPipe()
+		if err != nil {
+			return err
+		}
+		capErrBuf := &cappedBuffer{max: maxStderrBytes}
+		darwinCapCmd.Stderr = capErrBuf
+		cmd.Stdin = capStdout
+		if err := darwinCapCmd.Start(); err != nil {
+			return fmt.Errorf("start cf-mac-capture: %w", err)
+		}
+		defer func() {
+			if darwinCapCmd.Process != nil {
+				_ = darwinCapCmd.Process.Kill()
+			}
+			_ = darwinCapCmd.Wait()
+		}()
+	} else if darwinPipeMode == "screencapture" {
+		sp, err := cmd.StdinPipe()
+		if err != nil {
+			return err
+		}
+		ffmpegStdin = sp
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -586,7 +696,41 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	if darwinPipeMode == "screencapture" && ffmpegStdin != nil {
+		feedCtx, cancel := context.WithCancel(ctx)
+		darwinFeedCancel = cancel
+		go func() {
+			defer ffmpegStdin.Close()
+			tmpJPG := filepath.Join(os.TempDir(), fmt.Sprintf("cf_sc_h264_%d.jpg", os.Getpid()))
+			defer os.Remove(tmpJPG)
+			dispArg := strconv.Itoa(cfg.Display + 1)
+			iv := time.Second / time.Duration(cfg.FPS)
+			if iv < 16*time.Millisecond {
+				iv = 16 * time.Millisecond
+			}
+			tk := time.NewTicker(iv)
+			defer tk.Stop()
+			for {
+				select {
+				case <-feedCtx.Done():
+					return
+				case <-tk.C:
+					scCmd := exec.CommandContext(feedCtx, "/usr/sbin/screencapture", "-x", "-t", "jpg", "-D", dispArg, tmpJPG)
+					if scCmd.Run() == nil {
+						if data, err := os.ReadFile(tmpJPG); err == nil && len(data) > 512 {
+							if _, wErr := ffmpegStdin.Write(data); wErr != nil {
+								return
+							}
+						}
+					}
+				}
+			}
+		}()
+	}
 	defer func() {
+		if darwinFeedCancel != nil {
+			darwinFeedCancel()
+		}
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
 		}
