@@ -190,7 +190,15 @@ func (vs *VideoStreamer) run(ctx context.Context, cfg VideoConfig) {
 	if useH264 {
 		log.Printf("[Video] Starting H.264 stream display=%d (%dx%d) fps=%d scale=%.2f",
 			cfg.Display, sc.Width, sc.Height, cfg.FPS, cfg.Scale)
-		if err := vs.runFFmpegH264(ctx, sc, cfg); err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+		if err := vs.runFFmpegH264(ctx, sc, cfg, false); err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			if runtime.GOOS == "linux" {
+				log.Printf("[Video] Linux H.264 HW attempt exited (%v), retrying with libx264 software encoder", err)
+				if swErr := vs.runFFmpegH264(ctx, sc, cfg, true); swErr == nil || ctx.Err() != nil || errors.Is(swErr, context.Canceled) {
+					return
+				} else {
+					err = swErr
+				}
+			}
 			log.Printf("[Video] H.264 stream exited (%v), falling back to native JPEG frames", err)
 		} else {
 			return
@@ -464,6 +472,66 @@ func resolveMacCaptureHelper() string {
 	return ""
 }
 
+type linuxFFmpegCaps struct {
+	once        sync.Once
+	encoder     string // "h264_nvenc", "h264_vaapi", or "libx264"
+	vaapiDevice string
+}
+
+var linuxCaps linuxFFmpegCaps
+
+func detectLinuxFFmpegEncoder(ffmpegBin string) (string, string) {
+	linuxCaps.once.Do(func() {
+		linuxCaps.encoder = "libx264"
+		if runtime.GOOS != "linux" {
+			return
+		}
+		// 1. Probe NVIDIA NVENC hardware H.264
+		nvCtx, nvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		nvCmd := exec.CommandContext(nvCtx, ffmpegBin,
+			"-hide_banner", "-loglevel", "error",
+			"-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
+			"-frames:v", "1", "-pix_fmt", "yuv420p",
+			"-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull", "-rc", "cbr",
+			"-f", "h264", "-",
+		)
+		out, err := nvCmd.Output()
+		nvCancel()
+		if err == nil && len(out) > 32 {
+			linuxCaps.encoder = "h264_nvenc"
+			log.Printf("[Video] Linux GPU probe: encoder=h264_nvenc")
+			return
+		}
+
+		// 2. Probe Intel / AMD VA-API hardware H.264 (/dev/dri/renderD128, renderD129)
+		for _, dev := range []string{"/dev/dri/renderD128", "/dev/dri/renderD129"} {
+			if _, statErr := os.Stat(dev); statErr != nil {
+				continue
+			}
+			vCtx, vCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			vCmd := exec.CommandContext(vCtx, ffmpegBin,
+				"-hide_banner", "-loglevel", "error",
+				"-vaapi_device", dev,
+				"-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
+				"-frames:v", "1",
+				"-vf", "format=nv12,hwupload",
+				"-c:v", "h264_vaapi", "-bf", "0", "-g", "30", "-b:v", "2000k",
+				"-f", "h264", "-",
+			)
+			vOut, vErr := vCmd.Output()
+			vCancel()
+			if vErr == nil && len(vOut) > 32 {
+				linuxCaps.encoder = "h264_vaapi"
+				linuxCaps.vaapiDevice = dev
+				log.Printf("[Video] Linux GPU probe: encoder=h264_vaapi device=%s", dev)
+				return
+			}
+		}
+		log.Printf("[Video] Linux GPU probe: encoder=libx264 (CPU software fallback)")
+	})
+	return linuxCaps.encoder, linuxCaps.vaapiDevice
+}
+
 func computeH264BitrateKbps(quality, fps int) int {
 	kbps := 3000
 	switch {
@@ -494,8 +562,8 @@ func computeH264Bitrate(quality, fps int) string {
 }
 
 // runFFmpegH264 uses native zero-copy VideoToolbox (macOS cf-mac-capture) or bundled/system ffmpeg
-// (DXGI ddagrab + GPU HW encoder on Windows, x11grab on Linux) to stream H.264 Annex-B into WebRTC VideoTrack.
-func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg VideoConfig) error {
+// (DXGI ddagrab + GPU HW encoder on Windows, x11grab + NVENC/VAAPI/libx264 on Linux) to stream H.264 Annex-B into WebRTC VideoTrack.
+func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg VideoConfig, forceSW bool) error {
 	outW := int(float64(sc.Width)*cfg.Scale) &^ 1
 	outH := int(float64(sc.Height)*cfg.Scale) &^ 1
 	if outW < 320 {
@@ -599,13 +667,28 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		if displayEnv == "" {
 			displayEnv = ":0.0"
 		}
-		args = append(args,
-			"-f", "x11grab",
-			"-framerate", fpsStr,
-			"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
-			"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
-			"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
-		)
+		vaapiDev := ""
+		if !forceSW {
+			encoderName, vaapiDev = detectLinuxFFmpegEncoder(ffmpegBin)
+		}
+		if encoderName == "h264_vaapi" && vaapiDev != "" {
+			args = append(args,
+				"-vaapi_device", vaapiDev,
+				"-f", "x11grab",
+				"-framerate", fpsStr,
+				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
+				"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=nv12,hwupload", outW, outH),
+			)
+		} else {
+			args = append(args,
+				"-f", "x11grab",
+				"-framerate", fpsStr,
+				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
+				"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
+			)
+		}
 	}
 
 	bitrate := computeH264Bitrate(cfg.Quality, cfg.FPS)
@@ -650,6 +733,17 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 			"-pix_fmt", "yuv420p",
 			"-c:v", "h264_qsv",
 			"-preset", "veryfast",
+			"-b:v", bitrate,
+			"-maxrate", bitrate,
+			"-g", gop,
+			"-bf", "0",
+			"-f", "h264",
+			"pipe:1",
+		)
+	case "h264_vaapi":
+		engineLabel = "h264-vaapi"
+		args = append(args,
+			"-c:v", "h264_vaapi",
 			"-b:v", bitrate,
 			"-maxrate", bitrate,
 			"-g", gop,

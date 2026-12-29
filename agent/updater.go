@@ -130,24 +130,39 @@ func parseAgentChecksums(data []byte) map[string]string {
 	return hashes
 }
 
-func fetchHTTPSChecksums(controlURL, targetVersion string) (map[string]string, error) {
-	if !strings.HasPrefix(strings.ToLower(controlURL), "https://") {
-		return nil, fmt.Errorf("control URL %q is not HTTPS", controlURL)
+func fetchHTTPSChecksums(controlURL, targetVersion, directTLSBase, tlsPin string) (map[string]string, error) {
+	type csSrc struct {
+		url    string
+		client *http.Client
 	}
-	client := &http.Client{Timeout: 20 * time.Second}
-	urls := []string{
-		fmt.Sprintf("%s/dl-gh/v%s/checksums.txt", controlURL, targetVersion),
-		fmt.Sprintf("%s/dl/checksums.txt", controlURL),
+	var srcs []csSrc
+	if directTLSBase != "" && tlsPin != "" && strings.HasPrefix(strings.ToLower(directTLSBase), "https://") {
+		if pinnedCli, err := NewPinnedDirectHTTPClient(tlsPin, 10*time.Second); err == nil {
+			srcs = append(srcs, csSrc{
+				url:    strings.TrimRight(directTLSBase, "/") + "/checksums.txt",
+				client: pinnedCli,
+			})
+		}
+	}
+	if strings.HasPrefix(strings.ToLower(controlURL), "https://") {
+		cfCli := &http.Client{Timeout: 20 * time.Second}
+		srcs = append(srcs,
+			csSrc{url: fmt.Sprintf("%s/dl-gh/v%s/checksums.txt", controlURL, targetVersion), client: cfCli},
+			csSrc{url: fmt.Sprintf("%s/dl/checksums.txt", controlURL), client: cfCli},
+		)
+	}
+	if len(srcs) == 0 {
+		return nil, fmt.Errorf("no HTTPS checksum source available")
 	}
 	var lastErr error
-	for _, u := range urls {
-		req, err := http.NewRequest("GET", u, nil)
+	for _, s := range srcs {
+		req, err := http.NewRequest("GET", s.url, nil)
 		if err != nil {
 			lastErr = err
 			continue
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-agent/"+AgentVersion+")")
-		resp, err := client.Do(req)
+		resp, err := s.client.Do(req)
 		if err != nil {
 			lastErr = err
 			continue
@@ -155,14 +170,14 @@ func fetchHTTPSChecksums(controlURL, targetVersion string) (map[string]string, e
 		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK || readErr != nil {
-			lastErr = fmt.Errorf("HTTP %d from %s (err=%v)", resp.StatusCode, u, readErr)
+			lastErr = fmt.Errorf("HTTP %d from %s (err=%v)", resp.StatusCode, s.url, readErr)
 			continue
 		}
 		parsed := parseAgentChecksums(body)
 		if len(parsed) > 0 {
 			return parsed, nil
 		}
-		lastErr = fmt.Errorf("no valid checksums in %s", u)
+		lastErr = fmt.Errorf("no valid checksums in %s", s.url)
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("unable to fetch checksums.txt")
@@ -354,10 +369,10 @@ func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool
 	asset := agentDownloadAssetName()
 	tmpPath := exePath + ".ota.new"
 
-	// Fetch authoritative SHA-256 checksums strictly over HTTPS before downloading/running any binary
+	// Fetch authoritative SHA-256 checksums strictly over HTTPS (pinned TLS ECS or Cloudflare) before downloading/running any binary
 	expectedSHA := ""
-	if strings.HasPrefix(strings.ToLower(controlURL), "https://") {
-		checksums, csErr := fetchHTTPSChecksums(controlURL, targetVersion)
+	if strings.HasPrefix(strings.ToLower(controlURL), "https://") || (savedTLSPin != "" && strings.HasPrefix(strings.ToLower(savedDirect), "https://")) {
+		checksums, csErr := fetchHTTPSChecksums(controlURL, targetVersion, savedDirect, savedTLSPin)
 		if csErr != nil {
 			log.Printf("[OTA] Aborting update to v%s: mandatory HTTPS checksums.txt fetch failed (%v)", targetVersion, csErr)
 			return
