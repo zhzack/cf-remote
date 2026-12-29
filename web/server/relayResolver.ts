@@ -6,6 +6,7 @@ export interface ActiveRelayConfig {
   httpUrl: string;
   wsUrl: string;
   directWsUrl: string;
+  directHttpUrl: string;
   turnHost: string;
   turnPort: string;
   relaySecret: string;
@@ -21,6 +22,11 @@ function buildDirectWsUrl(turnHost: string, envDirect?: string): string {
   return '';
 }
 
+function wsToHttpUrl(wsUrl: string): string {
+  if (!wsUrl) return '';
+  return wsUrl.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://').replace(/\/+$/, '');
+}
+
 export async function getActiveRelayConfig(env: Env, origin?: string): Promise<ActiveRelayConfig> {
   try {
     const row = await env.DB.prepare(
@@ -29,12 +35,14 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
 
     if (row) {
       const turnHost = row.turn_host || '';
+      const directWsUrl = buildDirectWsUrl(turnHost, env.DIRECT_WS_URL);
       return {
         id: row.id,
         name: row.name,
         httpUrl: row.http_url.replace(/\/+$/, ''),
         wsUrl: row.ws_url.replace(/\/+$/, ''),
-        directWsUrl: buildDirectWsUrl(turnHost, env.DIRECT_WS_URL),
+        directWsUrl,
+        directHttpUrl: wsToHttpUrl(directWsUrl),
         turnHost,
         turnPort: String(row.turn_port || 3478),
         relaySecret: row.relay_secret,
@@ -46,12 +54,14 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
 
   if (env.RELAY_HTTP_URL && env.RELAY_WS_URL) {
     const turnHost = env.TURN_HOST || '';
+    const directWsUrl = buildDirectWsUrl(turnHost, env.DIRECT_WS_URL);
     return {
       id: 'default_env',
       name: '默认主中继 (Env)',
       httpUrl: env.RELAY_HTTP_URL.replace(/\/+$/, ''),
       wsUrl: env.RELAY_WS_URL.replace(/\/+$/, ''),
-      directWsUrl: buildDirectWsUrl(turnHost, env.DIRECT_WS_URL),
+      directWsUrl,
+      directHttpUrl: wsToHttpUrl(directWsUrl),
       turnHost,
       turnPort: env.TURN_PORT || '3478',
       relaySecret: env.RELAY_SECRET || 'rc_dev_relay_secret_change_me',
@@ -68,6 +78,7 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
     httpUrl: `${baseOrigin}/api/edge-relay`,
     wsUrl: `${wsOrigin}/api/edge-ws`,
     directWsUrl: '',
+    directHttpUrl: '',
     turnHost: '',
     turnPort: '3478',
     relaySecret: env.RELAY_SECRET || 'rc_dev_relay_secret_change_me',

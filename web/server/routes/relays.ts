@@ -186,6 +186,7 @@ relaysRouter.post('/:id/sync-release', requireAuth, async (c) => {
   const node = await c.env.DB.prepare('SELECT * FROM relay_nodes WHERE id = ?').bind(id).first<RelayNodeRow>();
   if (!node) return c.json({ error: '节点不存在' }, 404);
 
+  const origin = new URL(c.req.url).origin;
   try {
     const res = await fetch(`${node.http_url.replace(/\/+$/, '')}/internal/sync-release`, {
       method: 'POST',
@@ -193,7 +194,7 @@ relaysRouter.post('/:id/sync-release', requireAuth, async (c) => {
         'Content-Type': 'application/json',
         'X-Relay-Secret': node.relay_secret,
       },
-      body: JSON.stringify({ tag: body.tag || 'latest' }),
+      body: JSON.stringify({ tag: body.tag || 'latest', control_url: origin }),
     });
     const data: any = await res.json().catch(() => ({ ok: false, error: 'Invalid relay response' }));
     if (!res.ok) return c.json(data, 502);
@@ -213,11 +214,12 @@ relaysRouter.post('/ci-sync', async (c) => {
   const tag = String(body.tag || 'latest').trim();
   const origin = new URL(c.req.url).origin;
   if (active.isFallbackDO) return c.json({ ok: true, skipped: 'emergency_do' });
+  const directDLUrl = active.directHttpUrl ? `${active.directHttpUrl}/dl` : '';
   try {
     const res = await fetch(`${active.httpUrl}/internal/sync-release`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Relay-Secret': active.relaySecret },
-      body: JSON.stringify({ tag }),
+      body: JSON.stringify({ tag, control_url: origin }),
     });
     const syncData: any = await res.json().catch(() => ({ ok: res.ok }));
 
@@ -230,6 +232,7 @@ relaysRouter.post('/ci-sync', async (c) => {
         body: JSON.stringify({
           target_version: tag.replace(/^v/i, ''),
           control_url: origin,
+          direct_dl_url: directDLUrl,
         }),
       });
       const pushData: any = await pushRes.json().catch(() => ({}));

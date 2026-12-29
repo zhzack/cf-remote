@@ -370,15 +370,22 @@ export default function App() {
 
   const handlePushUpdate = async (deviceId?: string) => {
     try {
-      const res = await fetchApi<{ ok: boolean; count: number; target_version: string }>(
-        '/api/devices/push-update',
-        {
-          method: 'POST',
-          body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
-        }
+      showToast('正在同步最新安装包并推送 OTA 更新...');
+      const res = await fetchApi<{
+        ok: boolean;
+        count: number;
+        target_version: string;
+        synced_ecs?: boolean;
+      }>('/api/devices/push-update', {
+        method: 'POST',
+        body: JSON.stringify(deviceId ? { device_id: deviceId } : {}),
+      });
+      showToast(
+        `${res.synced_ecs ? '已自动同步 ECS 最新缓存，并' : '已'}向 ${res.count} 台在线设备推送 v${res.target_version}（空闲设备约 5 秒内自动更新，使用中的设备将在空闲后自动更新）`
       );
-      showToast(`已向 ${res.count} 台在线设备推送 OTA 更新（v${res.target_version}），约 10 秒后自动重启生效`);
-      setTimeout(() => loadDevices(), 8000);
+      setTimeout(() => loadDevices(), 6000);
+      setTimeout(() => loadDevices(), 14000);
+      setTimeout(() => loadDevices(), 24000);
     } catch (e: any) {
       showToast(e.message || '推送更新失败');
     }

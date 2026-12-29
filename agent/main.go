@@ -198,6 +198,11 @@ func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
 		var conn *websocket.Conn
 		// Prefer direct domestic IPv4 ECS (~20ms, zero cloudflared overseas detour!), then cloudflared WSS, then CF Edge DO
 		if ticket.DirectWSURL != "" {
+			directDL := strings.TrimRight(ticket.DirectWSURL, "/")
+			directDL = strings.Replace(directDL, "wss://", "https://", 1)
+			directDL = strings.Replace(directDL, "ws://", "http://", 1)
+			SetOTADirectDLBase(directDL + "/dl")
+
 			log.Printf("[Agent] Connecting to direct domestic relay %s (node=%s device=%s)", ticket.DirectWSURL, ticket.NodeName, cfg.DeviceID)
 			conn, err = dialRelayURL(ticket.DirectWSURL, ticket.Token, true)
 			if err != nil {
@@ -283,7 +288,14 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 	var sessMu sync.Mutex
 	sessions := make(map[string]*PeerSession)
 	sshTCP := NewSSHTCPManager(sendSig)
+	SetOTABusyChecker(func() bool {
+		sessMu.Lock()
+		n := len(sessions)
+		sessMu.Unlock()
+		return n > 0 || sshTCP.ActiveCount() > 0
+	})
 	defer func() {
+		SetOTABusyChecker(nil)
 		sshTCP.CloseAll()
 		sessMu.Lock()
 		for _, s := range sessions {
@@ -412,13 +424,15 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 			var p struct {
 				TargetVersion string `json:"target_version"`
 				ControlURL    string `json:"control_url"`
+				DirectDLURL   string `json:"direct_dl_url"`
+				Force         bool   `json:"force"`
 			}
 			_ = json.Unmarshal(msg.Payload, &p)
 			ctrl := p.ControlURL
 			if ctrl == "" {
 				ctrl = controlURL
 			}
-			go CheckAndApplyOTA(ctrl, p.TargetVersion, false)
+			go CheckAndApplyOTA(ctrl, p.DirectDLURL, p.TargetVersion, p.Force)
 		}
 	}
 }

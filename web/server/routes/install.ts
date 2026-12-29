@@ -17,6 +17,31 @@ const FFMPEG_STATIC_MAP: Record<string, string> = {
   'ffmpeg-linux-arm64.gz': 'ffmpeg-linux-arm64.gz',
 };
 
+// Edge proxy for domestic ECS ReleaseCache to pull GitHub Release assets without domestic GitHub TLS EOF
+installRouter.get('/dl-gh/:tag/:asset', async (c) => {
+  const tag = safeParam(c.req.param('tag'), 40);
+  const asset = safeParam(c.req.param('asset'), 80);
+  if (!tag || !asset || asset.includes('..') || asset.includes('/')) {
+    return c.text('Invalid params', 400);
+  }
+  const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
+  const ghUrl =
+    tag === 'latest'
+      ? `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(asset)}`
+      : `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(asset)}`;
+  const resp = await fetch(ghUrl, {
+    headers: { 'User-Agent': 'cf-remote-worker/0.4' },
+    redirect: 'follow',
+  });
+  if (!resp.ok) {
+    return c.text(`GitHub asset not found (${resp.status})`, resp.status as any);
+  }
+  const headers = new Headers(resp.headers);
+  headers.set('Cache-Control', 'public, max-age=1800');
+  headers.set('Content-Disposition', `attachment; filename="${asset}"`);
+  return new Response(resp.body, { status: 200, headers });
+});
+
 installRouter.get('/dl/:asset', async (c) => {
   const asset = safeParam(c.req.param('asset'), 80);
   if (!asset || asset.includes('..') || asset.includes('/')) {
@@ -41,37 +66,49 @@ installRouter.get('/dl/:asset', async (c) => {
 
   const origin = new URL(c.req.url).origin;
   const relay = await getActiveRelayConfig(c.env, origin);
+  const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
+  const wantTag = safeParam(c.req.query('tag'), 40);
 
-  // 1. Try active ECS cache if not emergency DO
+  // Resolve latest GitHub release tag quickly (to avoid serving a stale ECS cache!)
+  let latestTag = wantTag;
+  if (!latestTag) {
+    try {
+      const latestProbe = await fetch(`https://github.com/${repo}/releases/latest`, {
+        headers: { 'User-Agent': 'cf-remote-worker/0.4' },
+        redirect: 'manual',
+      });
+      const loc = latestProbe.headers.get('location') || '';
+      const m = loc.match(/\/releases\/tag\/([^/?#]+)/);
+      if (m && m[1]) latestTag = m[1];
+    } catch {}
+  }
+
+  // 1. Prefer domestic direct ECS cache (~5 MB/s inside China, bypassing slow overseas cloudflared!)
   if (!relay.isFallbackDO && relay.httpUrl.startsWith('http')) {
     try {
-      const ecsUrl = `${relay.httpUrl}/dl/${encodeURIComponent(asset)}`;
       const controller = new AbortController();
       const t = setTimeout(() => controller.abort(), 3000);
-      const head = await fetch(ecsUrl, { method: 'HEAD', signal: controller.signal });
+      const hResp = await fetch(`${relay.httpUrl}/health`, { signal: controller.signal });
       clearTimeout(t);
-      if (head.ok) {
-        return c.redirect(ecsUrl, 302);
+      if (hResp.ok) {
+        const hData: any = await hResp.json().catch(() => ({}));
+        const files: string[] = Array.isArray(hData?.cached_files) ? hData.cached_files : [];
+        const cachedTag = String(hData?.cached_tag || '').trim();
+        const isUpToDate = !latestTag || !cachedTag || cachedTag.replace(/^v/i, '') === latestTag.replace(/^v/i, '');
+        if (files.includes(asset) && isUpToDate) {
+          const dlBase = relay.directHttpUrl || relay.httpUrl;
+          return c.redirect(`${dlBase}/dl/${encodeURIComponent(asset)}`, 302);
+        }
       }
     } catch {}
   }
 
-  // 2. Fallback: resolve exact latest release tag URL to avoid any stale /latest/download/ edge cache
-  const repo = c.env.GITHUB_REPO || 'zhzack/cf-remote';
-  let ghUrl = `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(asset)}`;
-  try {
-    const latestProbe = await fetch(`https://github.com/${repo}/releases/latest`, {
-      headers: { 'User-Agent': 'cf-remote-worker/0.2' },
-      redirect: 'manual',
-    });
-    const loc = latestProbe.headers.get('location') || '';
-    const m = loc.match(/\/releases\/tag\/([^/?#]+)/);
-    if (m && m[1]) {
-      ghUrl = `https://github.com/${repo}/releases/download/${encodeURIComponent(m[1])}/${encodeURIComponent(asset)}`;
-    }
-  } catch {}
+  // 2. Fallback: stream exact release asset from GitHub Releases via Cloudflare Edge
+  const ghUrl = latestTag
+    ? `https://github.com/${repo}/releases/download/${encodeURIComponent(latestTag)}/${encodeURIComponent(asset)}`
+    : `https://github.com/${repo}/releases/latest/download/${encodeURIComponent(asset)}`;
   const resp = await fetch(ghUrl, {
-    headers: { 'User-Agent': 'cf-remote-worker/0.2' },
+    headers: { 'User-Agent': 'cf-remote-worker/0.4' },
     redirect: 'follow',
   });
 

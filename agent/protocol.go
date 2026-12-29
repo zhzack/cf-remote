@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 )
 
-const AgentVersion = "0.4.2"
+const AgentVersion = "0.4.3"
 
 type SignalMessage struct {
 	Type      string          `json:"type"`

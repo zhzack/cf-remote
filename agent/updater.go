@@ -17,9 +17,33 @@ import (
 )
 
 var (
-	otaMu       sync.Mutex
-	otaInFlight bool
+	otaMu           sync.Mutex
+	otaInFlight     bool
+	otaDirectDLBase string
+	otaBusyChecker  func() bool
 )
+
+func SetOTADirectDLBase(base string) {
+	otaMu.Lock()
+	otaDirectDLBase = strings.TrimRight(strings.TrimSpace(base), "/")
+	otaMu.Unlock()
+}
+
+func SetOTABusyChecker(fn func() bool) {
+	otaMu.Lock()
+	otaBusyChecker = fn
+	otaMu.Unlock()
+}
+
+func isAgentBusy() bool {
+	otaMu.Lock()
+	fn := otaBusyChecker
+	otaMu.Unlock()
+	if fn == nil {
+		return false
+	}
+	return fn()
+}
 
 func compareSemver(a, b string) int {
 	pa := strings.Split(strings.TrimPrefix(strings.TrimSpace(a), "v"), ".")
@@ -54,7 +78,7 @@ func agentDownloadAssetName() string {
 	return fmt.Sprintf("remote-agent-%s-%s%s", runtime.GOOS, runtime.GOARCH, ext)
 }
 
-// StartAutoOTAUpdater checks for newer releases automatically (2 min after start and every 4 hours)
+// StartAutoOTAUpdater checks for newer releases automatically (90s after start and every 2 hours)
 // so offline/reconnected devices catch up automatically even if they missed a live server push.
 func StartAutoOTAUpdater(controlURL string, stopCh <-chan struct{}) {
 	if strings.TrimSpace(controlURL) == "" {
@@ -62,18 +86,18 @@ func StartAutoOTAUpdater(controlURL string, stopCh <-chan struct{}) {
 	}
 	go func() {
 		select {
-		case <-time.After(2 * time.Minute):
+		case <-time.After(90 * time.Second):
 		case <-stopCh:
 			return
 		}
-		CheckAndApplyOTA(controlURL, "", false)
+		CheckAndApplyOTA(controlURL, "", "", false)
 
-		ticker := time.NewTicker(4 * time.Hour)
+		ticker := time.NewTicker(2 * time.Hour)
 		defer ticker.Stop()
 		for {
 			select {
 			case <-ticker.C:
-				CheckAndApplyOTA(controlURL, "", false)
+				CheckAndApplyOTA(controlURL, "", "", false)
 			case <-stopCh:
 				return
 			}
@@ -81,15 +105,74 @@ func StartAutoOTAUpdater(controlURL string, stopCh <-chan struct{}) {
 	}()
 }
 
-// CheckAndApplyOTA downloads a newer remote-agent binary, verifies it, preserves macOS local certificate signature,
-// swaps atomically, and restarts cleanly under systemd / LaunchAgent / Windows hidden VBS launcher.
-func CheckAndApplyOTA(controlURL, targetVersion string, force bool) {
+func downloadAndVerifyAgentBinary(urlStr, tmpPath, expectedMinVer string, directNoProxy, force bool) (string, error) {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if directNoProxy {
+		tr.Proxy = nil
+	} else {
+		tr.Proxy = http.ProxyFromEnvironment
+	}
+	client := &http.Client{
+		Transport: tr,
+		Timeout:   2 * time.Minute,
+	}
+
+	req, err := http.NewRequest("GET", urlStr, nil)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-agent/"+AgentVersion+")")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+
+	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	if err != nil {
+		return "", err
+	}
+	written, copyErr := io.Copy(out, resp.Body)
+	closeErr := out.Close()
+	if copyErr != nil || closeErr != nil || written < 3*1024*1024 {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("incomplete binary (bytes=%d err=%v)", written, copyErr)
+	}
+
+	verCmd := exec.Command(tmpPath, "version")
+	setHiddenProcAttr(verCmd)
+	verOut, err := verCmd.Output()
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return "", fmt.Errorf("binary verification failed: %w", err)
+	}
+	gotVer := strings.TrimPrefix(strings.TrimSpace(string(verOut)), "v")
+	if !force && compareSemver(gotVer, AgentVersion) <= 0 {
+		_ = os.Remove(tmpPath)
+		return gotVer, fmt.Errorf("downloaded binary v%s is not newer than v%s", gotVer, AgentVersion)
+	}
+	if !force && expectedMinVer != "" && compareSemver(gotVer, expectedMinVer) < 0 {
+		_ = os.Remove(tmpPath)
+		return gotVer, fmt.Errorf("downloaded binary v%s is older than target v%s (stale cache)", gotVer, expectedMinVer)
+	}
+	return gotVer, nil
+}
+
+// CheckAndApplyOTA downloads a newer remote-agent binary (preferring 40 Mbps domestic direct ECS),
+// verifies it, waits only if active remote control sessions are currently running (idle = immediate swap!),
+// preserves macOS local certificate signature, swaps atomically, and restarts cleanly.
+func CheckAndApplyOTA(controlURL, directDLBase, targetVersion string, force bool) {
 	otaMu.Lock()
 	if otaInFlight {
 		otaMu.Unlock()
 		return
 	}
 	otaInFlight = true
+	savedDirect := otaDirectDLBase
 	otaMu.Unlock()
 	defer func() {
 		otaMu.Lock()
@@ -101,10 +184,16 @@ func CheckAndApplyOTA(controlURL, targetVersion string, force bool) {
 	if controlURL == "" {
 		controlURL = "https://remote.b1uegrey.xyz"
 	}
+	directDLBase = strings.TrimRight(strings.TrimSpace(directDLBase), "/")
+	if directDLBase == "" {
+		directDLBase = savedDirect
+	}
 
 	if targetVersion == "" {
 		client := &http.Client{Timeout: 12 * time.Second}
-		resp, err := client.Get(controlURL + "/api/devices/latest-version")
+		req, _ := http.NewRequest("GET", controlURL+"/api/devices/latest-version", nil)
+		req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; cf-remote-agent/"+AgentVersion+")")
+		resp, err := client.Do(req)
 		if err != nil {
 			log.Printf("[OTA] Version check failed: %v", err)
 			return
@@ -117,6 +206,7 @@ func CheckAndApplyOTA(controlURL, targetVersion string, force bool) {
 		targetVersion = strings.TrimPrefix(strings.TrimSpace(v.Version), "v")
 	}
 
+	targetVersion = strings.TrimPrefix(strings.TrimSpace(targetVersion), "v")
 	if targetVersion == "" {
 		return
 	}
@@ -131,51 +221,60 @@ func CheckAndApplyOTA(controlURL, targetVersion string, force bool) {
 	}
 	exePath, _ = filepath.Abs(exePath)
 	asset := agentDownloadAssetName()
-	dlURL := controlURL + "/dl/" + asset
-
-	log.Printf("[OTA] Updating remote-agent v%s -> v%s from %s ...", AgentVersion, targetVersion, dlURL)
-
 	tmpPath := exePath + ".ota.new"
-	client := &http.Client{Timeout: 4 * time.Minute}
-	resp, err := client.Get(dlURL)
-	if err != nil {
-		log.Printf("[OTA] Download failed: %v", err)
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		log.Printf("[OTA] Download HTTP %d from %s", resp.StatusCode, dlURL)
-		return
-	}
 
-	out, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
-	if err != nil {
-		log.Printf("[OTA] Cannot write temp binary %s: %v", tmpPath, err)
-		return
+	type dlCandidate struct {
+		url           string
+		directNoProxy bool
+		label         string
 	}
-	written, copyErr := io.Copy(out, resp.Body)
-	closeErr := out.Close()
-	if copyErr != nil || closeErr != nil || written < 3*1024*1024 {
-		_ = os.Remove(tmpPath)
-		log.Printf("[OTA] Incomplete binary (bytes=%d err=%v), aborting", written, copyErr)
-		return
+	var candidates []dlCandidate
+	if directDLBase != "" {
+		candidates = append(candidates, dlCandidate{
+			url:           directDLBase + "/" + asset,
+			directNoProxy: true,
+			label:         "domestic-direct-ECS",
+		})
 	}
+	cfURL := controlURL + "/dl/" + asset
+	if targetVersion != "" {
+		cfURL += "?tag=v" + targetVersion
+	}
+	candidates = append(candidates, dlCandidate{
+		url:           cfURL,
+		directNoProxy: false,
+		label:         "control-plane",
+	})
 
-	// Verify downloaded binary executes cleanly (`version` subcommand)
-	verCmd := exec.Command(tmpPath, "version")
-	setHiddenProcAttr(verCmd)
-	if verOut, err := verCmd.Output(); err != nil {
-		_ = os.Remove(tmpPath)
-		log.Printf("[OTA] Binary verification failed: %v", err)
-		return
-	} else {
-		gotVer := strings.TrimSpace(string(verOut))
-		log.Printf("[OTA] Verified downloaded binary version: v%s", gotVer)
-		if !force && compareSemver(gotVer, AgentVersion) <= 0 {
-			_ = os.Remove(tmpPath)
-			log.Printf("[OTA] Downloaded binary v%s is not newer than v%s, skipping", gotVer, AgentVersion)
-			return
+	var gotVer string
+	var dlErr error
+	for _, cand := range candidates {
+		log.Printf("[OTA] Downloading v%s -> v%s via %s (%s) ...", AgentVersion, targetVersion, cand.label, cand.url)
+		gotVer, dlErr = downloadAndVerifyAgentBinary(cand.url, tmpPath, targetVersion, cand.directNoProxy, force)
+		if dlErr == nil {
+			log.Printf("[OTA] Verified v%s via %s!", gotVer, cand.label)
+			break
 		}
+		log.Printf("[OTA] Candidate %s failed (%v), trying next source...", cand.label, dlErr)
+	}
+	if dlErr != nil {
+		log.Printf("[OTA] All download sources failed for v%s: %v", targetVersion, dlErr)
+		return
+	}
+
+	// Idle-aware apply: if nobody is actively controlling this device, apply IMMEDIATELY;
+	// if active desktop/SSH/VNC/RDP sessions exist, keep binary staged and swap the moment all sessions close.
+	if !force && isAgentBusy() {
+		log.Printf("[OTA] v%s is staged and verified; device is currently in use — will apply automatically once idle...", gotVer)
+		waitStart := time.Now()
+		for isAgentBusy() {
+			time.Sleep(3 * time.Second)
+			if time.Since(waitStart) > 6*time.Hour {
+				log.Printf("[OTA] Waited 6h for idle state, applying staged v%s now", gotVer)
+				break
+			}
+		}
+		log.Printf("[OTA] Device is now idle — applying staged v%s immediately!", gotVer)
 	}
 
 	if runtime.GOOS == "windows" {
@@ -212,7 +311,7 @@ func CheckAndApplyOTA(controlURL, targetVersion string, force bool) {
 		log.Printf("[OTA] Atomic rename failed: %v", err)
 		return
 	}
-	log.Printf("[OTA] Swapped %s -> exiting so service manager launches v%s!", exePath, targetVersion)
+	log.Printf("[OTA] Swapped %s -> exiting so service manager launches v%s!", exePath, gotVer)
 	os.Exit(0)
 }
 

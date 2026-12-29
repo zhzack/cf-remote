@@ -137,6 +137,7 @@ func main() {
 			"turn_enabled":  *publicIP != "",
 			"frps_enabled":  frpsSrv != nil,
 			"frps_port":     *frpPort,
+			"cached_tag":    relCache.CachedTag(),
 			"cached_files":  relCache.ListFiles(),
 			"ts":            time.Now().UnixMilli(),
 		})
@@ -151,10 +152,11 @@ func main() {
 			return
 		}
 		var body struct {
-			Tag string `json:"tag"`
+			Tag        string `json:"tag"`
+			ControlURL string `json:"control_url"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		res, err := relCache.SyncFromGitHub(body.Tag)
+		res, err := relCache.SyncFromGitHub(body.Tag, body.ControlURL)
 		w.Header().Set("Content-Type", "application/json")
 		if err != nil {
 			w.WriteHeader(http.StatusBadGateway)
@@ -184,9 +186,11 @@ func main() {
 			OwnerID       string   `json:"owner_id"`
 			TargetVersion string   `json:"target_version"`
 			ControlURL    string   `json:"control_url"`
+			DirectDLURL   string   `json:"direct_dl_url"`
+			Force         bool     `json:"force"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		pushed := hub.PushAgentUpdate(body.DeviceIDs, body.OwnerID, body.TargetVersion, body.ControlURL)
+		pushed := hub.PushAgentUpdate(body.DeviceIDs, body.OwnerID, body.TargetVersion, body.ControlURL, body.DirectDLURL, body.Force)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"ok":     true,

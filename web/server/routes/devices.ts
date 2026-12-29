@@ -1109,9 +1109,41 @@ devicesRouter.post('/push-update', requireAuth, async (c) => {
     resolveLatestReleaseVersion(c.env),
   ]);
   const targetVersion = String(body.target_version || latestVer || '').replace(/^v/i, '');
+  const wantTag = targetVersion ? `v${targetVersion}` : 'latest';
+  const directDLUrl = active.directHttpUrl ? `${active.directHttpUrl}/dl` : '';
 
   const pushed: string[] = [];
+  let syncedEcs = false;
+  let cachedTag = '';
+
   if (!active.isFallbackDO) {
+    // 1. Ensure active ECS download cache matches targetVersion (auto-sync via CF Edge proxy if stale!)
+    try {
+      const hRes = await fetch(`${active.httpUrl}/health`);
+      if (hRes.ok) {
+        const h: any = await hRes.json().catch(() => ({}));
+        cachedTag = String(h?.cached_tag || '');
+      }
+      if (targetVersion && cachedTag.replace(/^v/i, '') !== targetVersion) {
+        const syncRes = await fetch(`${active.httpUrl}/internal/sync-release`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Relay-Secret': active.relaySecret,
+          },
+          body: JSON.stringify({ tag: wantTag, control_url: origin }),
+        });
+        if (syncRes.ok) {
+          const sData: any = await syncRes.json().catch(() => ({}));
+          if (sData?.ok && sData?.result?.tag) {
+            syncedEcs = true;
+            cachedTag = sData.result.tag;
+          }
+        }
+      }
+    } catch {}
+
+    // 2. Push OTA command with domestic direct ECS download URL (~5 MB/s, ~2.5s download)
     try {
       const res = await fetch(`${active.httpUrl}/internal/push-update`, {
         method: 'POST',
@@ -1124,6 +1156,8 @@ devicesRouter.post('/push-update', requireAuth, async (c) => {
           owner_id: user.id,
           target_version: targetVersion,
           control_url: origin,
+          direct_dl_url: directDLUrl,
+          force: Boolean(body.force),
         }),
       });
       if (res.ok) {
@@ -1136,6 +1170,8 @@ devicesRouter.post('/push-update', requireAuth, async (c) => {
   return c.json({
     ok: true,
     target_version: targetVersion,
+    synced_ecs: syncedEcs,
+    cached_tag: cachedTag,
     pushed,
     count: pushed.length,
   });

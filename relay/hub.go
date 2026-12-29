@@ -549,16 +549,18 @@ func (h *Hub) HandleJumpDeployMsg(msg SignalMessage) {
 	}
 }
 
-func (h *Hub) PushAgentUpdate(deviceIDs []string, ownerID, targetVersion, controlURL string) []string {
+func (h *Hub) PushAgentUpdate(deviceIDs []string, ownerID, targetVersion, controlURL, directDLURL string, force bool) []string {
 	filterID := make(map[string]bool, len(deviceIDs))
 	for _, id := range deviceIDs {
 		if id != "" {
 			filterID[id] = true
 		}
 	}
-	payload, _ := json.Marshal(map[string]string{
+	payload, _ := json.Marshal(map[string]interface{}{
 		"target_version": targetVersion,
 		"control_url":    controlURL,
+		"direct_dl_url":  directDLURL,
+		"force":          force,
 	})
 
 	h.mu.RLock()

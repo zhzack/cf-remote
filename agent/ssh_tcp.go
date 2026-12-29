@@ -30,6 +30,12 @@ func NewSSHTCPManager(sendSig func(SignalMessage)) *SSHTCPManager {
 	}
 }
 
+func (m *SSHTCPManager) ActiveCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.conns)
+}
+
 func (m *SSHTCPManager) HandleMessage(msg SignalMessage) {
 	switch msg.Type {
 	case "ssh_tcp_open":
