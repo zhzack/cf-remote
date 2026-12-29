@@ -33,6 +33,27 @@ interface PortForwardItem {
   listen_error?: string;
 }
 
+interface FRPSProxyItem {
+  name: string;
+  type: string;
+  status: string;
+  cur_conns: number;
+  today_traffic_in: number;
+  today_traffic_out: number;
+  remote_port?: number;
+}
+
+interface FRPSStatus {
+  enabled: boolean;
+  embedded?: boolean;
+  bind_port: number;
+  version?: string;
+  client_counts?: number;
+  cur_conns?: number;
+  proxies?: FRPSProxyItem[];
+  error?: string;
+}
+
 interface Props {
   devices: DeviceItem[];
   onToast: (msg: string) => void;
@@ -43,6 +64,7 @@ export const ForwardsPanel: React.FC<Props> = ({ devices, onToast }) => {
   const [ecsIp, setEcsIp] = useState('');
   const [directWsUrl, setDirectWsUrl] = useState('');
   const [frpsPort, setFrpsPort] = useState(7000);
+  const [frpsStatus, setFrpsStatus] = useState<FRPSStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [copiedKey, setCopiedKey] = useState('');
@@ -72,11 +94,13 @@ export const ForwardsPanel: React.FC<Props> = ({ devices, onToast }) => {
         ecs_public_ip: string;
         direct_ws_url: string;
         frps_port: number;
+        frps_status?: FRPSStatus;
       }>('/api/forwards');
       setForwards(res.forwards || []);
       setEcsIp(res.ecs_public_ip || '');
       setDirectWsUrl(res.direct_ws_url || '');
       if (res.frps_port) setFrpsPort(res.frps_port);
+      if (res.frps_status) setFrpsStatus(res.frps_status);
     } catch (e: any) {
       onToast(e.message || '加载端口穿透规则失败');
     } finally {
@@ -423,16 +447,25 @@ bindPort = ${remotePort}`;
         </div>
       </div>
 
-      {/* Native frps (:7000) frpc.toml generator (TCP + XTCP P2P) */}
+      {/* Embedded native frps (:7000) status & frpc.toml generator (TCP + XTCP P2P) */}
       <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2 flex-wrap">
               <Terminal className="w-4 h-4 text-violet-400" />
-              兼容 ECS 现有原生 frps (:{frpsPort}) 配置生成（支持 XTCP P2P 点对点）
+              服务端内置标准 frps (:{frpsPort})（支持 XTCP P2P 点对点）
+              {frpsStatus?.enabled ? (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-normal bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                  已集成至 remote-relay · v{frpsStatus.version || '0.61.1'} · 客户端 {frpsStatus.client_counts || 0} · 连接 {frpsStatus.cur_conns || 0}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-normal bg-slate-800 border border-slate-700 text-slate-400">
+                  未启用或待连接
+                </span>
+              )}
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
-              如果需要在路由器 / OpenWrt / 独立机器上配合你 ECS 已运行的 <code className="text-slate-300">frps :{frpsPort}</code>，可直接复制下方配置：
+              标准 <code className="text-slate-300">frps</code> 已直接内嵌进 <code className="text-slate-300">remote-relay</code> 单进程运行（无需额外安装独立 frp 服务，换新 ECS 一键随服务端迁移），路由器 / OpenWrt / 独立机器可直接用下方配置接入：
             </p>
           </div>
           <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-xs shrink-0">
@@ -454,6 +487,35 @@ bindPort = ${remotePort}`;
             </button>
           </div>
         </div>
+
+        {frpsStatus?.proxies && frpsStatus.proxies.length > 0 && (
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-slate-400">
+                  <th className="px-3 py-2 font-medium">frpc 代理名</th>
+                  <th className="px-3 py-2 font-medium">协议</th>
+                  <th className="px-3 py-2 font-medium">公网端口</th>
+                  <th className="px-3 py-2 font-medium">状态 / 连接</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {frpsStatus.proxies.map((p) => (
+                  <tr key={`${p.type}-${p.name}`}>
+                    <td className="px-3 py-2 font-mono text-white">{p.name}</td>
+                    <td className="px-3 py-2 uppercase text-violet-300">{p.type}</td>
+                    <td className="px-3 py-2 font-mono text-slate-300">{p.remote_port ? `:${p.remote_port}` : 'P2P / 私有'}</td>
+                    <td className="px-3 py-2">
+                      <span className={`px-2 py-0.5 rounded ${p.status === 'online' ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+                        {p.status} · {p.cur_conns} 连接
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <div>

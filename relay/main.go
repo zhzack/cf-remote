@@ -69,11 +69,34 @@ func main() {
 	turnMaxPort := flag.Int("turn-max-port", envIntOrDefault("TURN_MAX_PORT", 49352), "TURN relay max UDP port")
 	dlDir := flag.String("dl-dir", envOrDefault("DOWNLOAD_DIR", "/opt/remote-relay/downloads"), "Cached release binaries directory")
 	githubRepo := flag.String("github-repo", envOrDefault("GITHUB_REPO", "zhzack/cf-remote"), "GitHub repo for binary release sync")
+	frpPort := flag.Int("frp-port", envIntOrDefault("FRP_BIND_PORT", 7000), "Embedded native frps bind port (0 to disable)")
+	frpToken := flag.String("frp-token", envOrDefault("FRP_AUTH_TOKEN", ""), "Embedded native frps auth.token (defaults to RELAY_SECRET)")
+	frpAdminPort := flag.Int("frp-admin-port", envIntOrDefault("FRP_ADMIN_PORT", 17500), "Embedded frps localhost-only internal API port")
 	flag.Parse()
 
 	hub := NewHub()
 	pfMgr := NewPortForwardManager(hub)
 	relCache := NewReleaseCache(*dlDir, *githubRepo)
+
+	var frpsSrv *EmbeddedFRPS
+	if *frpPort > 0 {
+		tok := strings.TrimSpace(*frpToken)
+		if tok == "" {
+			tok = *relaySecret
+		}
+		srv, err := StartEmbeddedFRPS(EmbeddedFRPSConfig{
+			BindPort:  *frpPort,
+			AuthToken: tok,
+			AdminPort: *frpAdminPort,
+		})
+		if err != nil {
+			log.Printf("[FRPS] Failed to start embedded frps on :%d: %v", *frpPort, err)
+		} else {
+			frpsSrv = srv
+		}
+	} else {
+		log.Printf("[FRPS] Embedded frps disabled (FRP_BIND_PORT=0)")
+	}
 
 	var turnCloser interface{ Close() error }
 	if *publicIP != "" {
@@ -112,6 +135,8 @@ func main() {
 			"online_agents": agents,
 			"sessions":      sessions,
 			"turn_enabled":  *publicIP != "",
+			"frps_enabled":  frpsSrv != nil,
+			"frps_port":     *frpPort,
 			"cached_files":  relCache.ListFiles(),
 			"ts":            time.Now().UnixMilli(),
 		})
@@ -199,6 +224,15 @@ func main() {
 			"ok":       true,
 			"statuses": pfMgr.Status(),
 		})
+	})
+
+	// Embedded native frps live status & proxies
+	mux.HandleFunc("/internal/frps/status", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternal(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(frpsSrv.Status())
 	})
 
 	// Online devices snapshot
@@ -489,6 +523,9 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = server.Shutdown(ctx)
+	if frpsSrv != nil {
+		_ = frpsSrv.Close()
+	}
 	if turnCloser != nil {
 		_ = turnCloser.Close()
 	}

@@ -255,6 +255,8 @@ installRouter.get('/install-relay.sh', (c) => {
   const publicIp = safeParam(c.req.query('public_ip'), 64);
   const turnRealm = safeParam(c.req.query('realm') || 'relay.b1uegrey.xyz', 64);
   const turnPort = safeParam(c.req.query('turn_port') || '3478', 8);
+  const frpPort = safeParam(c.req.query('frp_port') || '7000', 8);
+  const frpToken = safeParam(c.req.query('frp_token'), 96);
 
   const script = `#!/usr/bin/env bash
 set -euo pipefail
@@ -290,12 +292,14 @@ DOWNLOAD_DIR=/opt/remote-relay/downloads
 GITHUB_REPO=${repo}
 RELAY_SECRET=${relaySecret || 'CHANGE_ME_RELAY_SECRET'}
 TURN_SECRET=${turnSecret || 'CHANGE_ME_TURN_SECRET'}
+FRP_BIND_PORT=${frpPort}
+FRP_AUTH_TOKEN=${frpToken || relaySecret || 'CHANGE_ME_FRP_TOKEN'}
 EOF
 chmod 600 /opt/remote-relay/relay.env
 
 cat > /etc/systemd/system/remote-relay.service <<'EOF'
 [Unit]
-Description=CF-Remote Stateless Signaling & TURN Relay
+Description=CF-Remote Stateless Signaling, TURN & Embedded FRPS Relay
 After=network-online.target
 Wants=network-online.target
 
@@ -307,7 +311,7 @@ ExecStart=/opt/remote-relay/remote-relay
 Restart=always
 RestartSec=3
 LimitNOFILE=65535
-MemoryMax=128M
+MemoryMax=192M
 
 [Install]
 WantedBy=multi-user.target

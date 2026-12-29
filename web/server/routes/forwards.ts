@@ -50,7 +50,7 @@ forwardsRouter.get('/', requireAuth, async (c) => {
   const origin = new URL(c.req.url).origin;
   const active = await getActiveRelayConfig(c.env, origin);
 
-  const [dbRes, statusRes] = await Promise.all([
+  const [dbRes, statusRes, frpsRes] = await Promise.all([
     c.env.DB.prepare(
       `SELECT f.*, d.name as device_name, d.slug as device_slug, d.os as device_os
        FROM device_port_forwards f
@@ -67,6 +67,13 @@ forwardsRouter.get('/', requireAuth, async (c) => {
         })
           .then((r) => (r.ok ? r.json() : { statuses: [] }))
           .catch(() => ({ statuses: [] })),
+    active.isFallbackDO
+      ? Promise.resolve({ enabled: false, embedded: true, bind_port: 0, proxies: [] })
+      : fetch(`${active.httpUrl}/internal/frps/status`, {
+          headers: { 'X-Relay-Secret': active.relaySecret },
+        })
+          .then((r) => (r.ok ? r.json() : { enabled: false, embedded: true, bind_port: 7000, proxies: [] }))
+          .catch(() => ({ enabled: false, embedded: true, bind_port: 7000, proxies: [] })),
   ]);
 
   const stMap = new Map<string, any>();
@@ -85,11 +92,14 @@ forwardsRouter.get('/', requireAuth, async (c) => {
     };
   });
 
+  const frpsStatus: any = frpsRes || { enabled: false, embedded: true, bind_port: 7000, proxies: [] };
+
   return c.json({
     forwards,
     ecs_public_ip: active.turnHost || '',
     direct_ws_url: active.directWsUrl || '',
-    frps_port: 7000,
+    frps_port: frpsStatus.bind_port || 7000,
+    frps_status: frpsStatus,
   });
 });
 
