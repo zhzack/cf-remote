@@ -8,6 +8,7 @@ export interface Env {
   GITHUB_REPO?: string;
   RELAY_HTTP_URL?: string;
   RELAY_WS_URL?: string;
+  DIRECT_WS_URL?: string;
   TURN_HOST?: string;
   TURN_PORT?: string;
   RELAY_SECRET?: string;
@@ -89,6 +90,20 @@ export interface DeviceServiceRow {
   access_password: string;
   lan_redirect: number;
   enabled: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface DevicePortForwardRow {
+  id: string;
+  user_id: string;
+  device_id: string;
+  name: string;
+  local_host: string;
+  local_port: number;
+  remote_port: number;
+  enabled: number;
+  remark: string;
   created_at: number;
   updated_at: number;
 }

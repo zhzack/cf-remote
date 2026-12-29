@@ -72,6 +72,7 @@ func main() {
 	flag.Parse()
 
 	hub := NewHub()
+	pfMgr := NewPortForwardManager(hub)
 	relCache := NewReleaseCache(*dlDir, *githubRepo)
 
 	var turnCloser interface{ Close() error }
@@ -166,6 +167,37 @@ func main() {
 			"ok":     true,
 			"pushed": pushed,
 			"count":  len(pushed),
+		})
+	})
+
+	// Built-in FRP-style TCP port forwarding management
+	mux.HandleFunc("/internal/port-forwards/sync", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternal(w, r) {
+			return
+		}
+		var body struct {
+			Rules []PortForwardRule `json:"rules"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"error":"invalid body"}`, http.StatusBadRequest)
+			return
+		}
+		statuses := pfMgr.SyncRules(body.Rules)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"ok":       true,
+			"statuses": statuses,
+		})
+	})
+
+	mux.HandleFunc("/internal/port-forwards/status", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternal(w, r) {
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"ok":       true,
+			"statuses": pfMgr.Status(),
 		})
 	})
 

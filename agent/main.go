@@ -112,10 +112,11 @@ func pairDevice(controlURL, pairCode, name, slug, configPath string) (*AgentConf
 }
 
 type agentTicketResp struct {
-	Token      string `json:"token"`
-	RelayWSURL string `json:"relay_ws_url"`
-	FallbackWS string `json:"fallback_ws_url"`
-	NodeName   string `json:"node_name"`
+	Token       string `json:"token"`
+	RelayWSURL  string `json:"relay_ws_url"`
+	DirectWSURL string `json:"direct_ws_url"`
+	FallbackWS  string `json:"fallback_ws_url"`
+	NodeName    string `json:"node_name"`
 }
 
 func fetchAgentTicket(cfg *AgentConfig) (*agentTicketResp, error) {
@@ -145,7 +146,7 @@ func fetchAgentTicket(cfg *AgentConfig) (*agentTicketResp, error) {
 	return &res, nil
 }
 
-func dialRelayURL(wsBase, token string) (*websocket.Conn, error) {
+func dialRelayURL(wsBase, token string, directNoProxy bool) (*websocket.Conn, error) {
 	u, err := url.Parse(strings.TrimRight(wsBase, "/"))
 	if err != nil {
 		return nil, err
@@ -158,8 +159,10 @@ func dialRelayURL(wsBase, token string) (*websocket.Conn, error) {
 	u.RawQuery = q.Encode()
 
 	dialer := websocket.Dialer{
-		HandshakeTimeout: 10 * time.Second,
-		Proxy:            http.ProxyFromEnvironment,
+		HandshakeTimeout: 8 * time.Second,
+	}
+	if !directNoProxy {
+		dialer.Proxy = http.ProxyFromEnvironment
 	}
 	conn, _, err := dialer.Dial(u.String(), nil)
 	return conn, err
@@ -192,11 +195,22 @@ func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
 			continue
 		}
 
-		log.Printf("[Agent] Connecting to relay %s (node=%s device=%s)", ticket.RelayWSURL, ticket.NodeName, cfg.DeviceID)
-		conn, err := dialRelayURL(ticket.RelayWSURL, ticket.Token)
-		if err != nil && ticket.FallbackWS != "" && ticket.FallbackWS != ticket.RelayWSURL {
+		var conn *websocket.Conn
+		// Prefer direct domestic IPv4 ECS (~20ms, zero cloudflared overseas detour!), then cloudflared WSS, then CF Edge DO
+		if ticket.DirectWSURL != "" {
+			log.Printf("[Agent] Connecting to direct domestic relay %s (node=%s device=%s)", ticket.DirectWSURL, ticket.NodeName, cfg.DeviceID)
+			conn, err = dialRelayURL(ticket.DirectWSURL, ticket.Token, true)
+			if err != nil {
+				log.Printf("[Agent] Direct domestic relay unavailable (%v), falling back to %s", err, ticket.RelayWSURL)
+			}
+		}
+		if conn == nil {
+			log.Printf("[Agent] Connecting to relay %s (node=%s device=%s)", ticket.RelayWSURL, ticket.NodeName, cfg.DeviceID)
+			conn, err = dialRelayURL(ticket.RelayWSURL, ticket.Token, false)
+		}
+		if conn == nil && ticket.FallbackWS != "" && ticket.FallbackWS != ticket.RelayWSURL {
 			log.Printf("[Agent] Primary relay unreachable (%v), switching to CF Edge Emergency Fallback: %s", err, ticket.FallbackWS)
-			conn, err = dialRelayURL(ticket.FallbackWS, ticket.Token)
+			conn, err = dialRelayURL(ticket.FallbackWS, ticket.Token, false)
 		}
 		if err != nil {
 			log.Printf("[Agent] Relay dial error: %v (retrying in %s)", err, backoff)

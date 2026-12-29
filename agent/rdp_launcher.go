@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"log"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -33,6 +32,10 @@ func RunOpenURL(rawURI string) error {
 	}
 	q := u.Query()
 	wsURL := strings.TrimSpace(q.Get("ws"))
+	directWSURL := strings.TrimSpace(q.Get("direct_ws"))
+	p2pToken := strings.TrimSpace(q.Get("p2p_token"))
+	p2pDirectWS := strings.TrimSpace(q.Get("p2p_direct_ws"))
+	p2pWS := strings.TrimSpace(q.Get("p2p_ws"))
 	deviceID := strings.TrimSpace(q.Get("device_id"))
 	lanPort, _ := strconv.Atoi(q.Get("lan_port"))
 	remotePort, _ := strconv.Atoi(q.Get("port"))
@@ -50,37 +53,37 @@ func RunOpenURL(rawURI string) error {
 		if remotePort <= 0 {
 			remotePort = 5900
 		}
-		return launchNativeTunnel("vnc", wsURL, deviceID, lanIPs, lanPort, remotePort, username)
+		return launchNativeTunnel("vnc", directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken, deviceID, lanIPs, lanPort, remotePort, username)
 	}
 	if remotePort <= 0 {
 		remotePort = 3389
 	}
-	return launchNativeTunnel("rdp", wsURL, deviceID, lanIPs, lanPort, remotePort, username)
+	return launchNativeTunnel("rdp", directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken, deviceID, lanIPs, lanPort, remotePort, username)
 }
 
-func launchNativeTunnel(proto, wsURL, deviceID string, lanIPs []string, lanPort, remotePort int, username string) error {
-	// 1. Check if target is directly reachable on the same LAN (240ms verified fingerprint)
+func launchNativeTunnel(proto, directWSURL, wsURL, p2pDirectWS, p2pWS, p2pToken, deviceID string, lanIPs []string, lanPort, remotePort int, username string) error {
+	// Tier 1: Verified same-LAN direct TCP (1ms, gigabit)
 	if lanIP := probeVerifiedLAN(deviceID, lanIPs, lanPort); lanIP != "" {
 		addr := net.JoinHostPort(lanIP, strconv.Itoa(remotePort))
 		if c, err := net.DialTimeout("tcp", addr, 400*time.Millisecond); err == nil {
 			_ = c.Close()
-			log.Printf("[open-url] Verified same-LAN direct %s -> %s", proto, addr)
+			log.Printf("[open-url] Tier-1 Verified same-LAN direct %s -> %s", proto, addr)
 			return launchOSRemoteClient(proto, lanIP, remotePort, username, false)
 		}
 	}
 
-	if wsURL == "" {
+	if directWSURL == "" && wsURL == "" {
 		return fmt.Errorf("missing ws tunnel URL and device not reachable on LAN")
 	}
 
-	// 2. Remote / cross-network: bind a free loopback port and bridge TCP <-> WSS
+	// Bind a free loopback port and bridge mstsc.exe -> Tier 2 (P2P XTCP) -> Tier 3 (20ms direct ECS) -> Tier 4 (Cloud WSS)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return fmt.Errorf("listen loopback failed: %w", err)
 	}
 	defer ln.Close()
 	localPort := ln.Addr().(*net.TCPAddr).Port
-	log.Printf("[open-url] Cloud WSS tunnel listening on 127.0.0.1:%d -> %s:%d", localPort, proto, remotePort)
+	log.Printf("[open-url] Smart 4-tier tunnel listening on 127.0.0.1:%d -> %s:%d", localPort, proto, remotePort)
 
 	stopCh := make(chan struct{})
 	go func() {
@@ -94,7 +97,17 @@ func launchNativeTunnel(proto, wsURL, deviceID string, lanIPs []string, lanPort,
 					continue
 				}
 			}
-			go bridgeDirectWSS(conn, wsURL)
+			go func(c net.Conn) {
+				defer c.Close()
+				if p2pToken != "" {
+					if pErr := BridgeConnOverP2PXTCP(c, p2pDirectWS, p2pWS, p2pToken, nil, "127.0.0.1", remotePort); pErr == nil {
+						return
+					} else {
+						log.Printf("[open-url] Tier-2 P2P XTCP fallback (%v), using Tier-3 direct domestic ECS", pErr)
+					}
+				}
+				bridgeDirectWSS(c, directWSURL, wsURL)
+			}(conn)
 		}
 	}()
 
@@ -103,17 +116,13 @@ func launchNativeTunnel(proto, wsURL, deviceID string, lanIPs []string, lanPort,
 	return err
 }
 
-func bridgeDirectWSS(clientConn net.Conn, wsURL string) {
-	defer clientConn.Close()
-	dialer := websocket.Dialer{
-		HandshakeTimeout: 12 * time.Second,
-		Proxy:            http.ProxyFromEnvironment,
-	}
-	wsConn, _, err := dialer.Dial(wsURL, nil)
+func bridgeDirectWSS(clientConn net.Conn, directWSURL, fallbackWSURL string) {
+	wsConn, routeLabel, err := dialSSHTCPBest(directWSURL, fallbackWSURL, "", 0)
 	if err != nil {
 		log.Printf("[open-url] WSS dial failed: %v", err)
 		return
 	}
+	log.Printf("[open-url] %s connected", routeLabel)
 	defer wsConn.Close()
 
 	done := make(chan struct{}, 2)

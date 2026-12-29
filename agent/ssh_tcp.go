@@ -34,13 +34,18 @@ func (m *SSHTCPManager) HandleMessage(msg SignalMessage) {
 	switch msg.Type {
 	case "ssh_tcp_open":
 		var p struct {
-			Port int `json:"port"`
+			Host string `json:"host"`
+			Port int    `json:"port"`
 		}
 		_ = json.Unmarshal(msg.Payload, &p)
 		if p.Port <= 0 || p.Port > 65535 {
 			p.Port = 22
 		}
-		addr := fmt.Sprintf("127.0.0.1:%d", p.Port)
+		targetHost := strings.TrimSpace(p.Host)
+		if targetHost == "" {
+			targetHost = "127.0.0.1"
+		}
+		addr := net.JoinHostPort(targetHost, fmt.Sprintf("%d", p.Port))
 		c, err := net.DialTimeout("tcp", addr, 5*time.Second)
 		if err != nil {
 			log.Printf("[SSH-TCP] Dial local %s failed: %v", addr, err)
@@ -153,12 +158,17 @@ func RunSSHProxy(controlURL, host string, port int, ssoToken, configPath string)
 	}
 
 	var resolved struct {
-		DeviceID string   `json:"device_id"`
-		LANIPs   []string `json:"lan_ips"`
-		LANPort  int      `json:"lan_port"`
-		SSHPort  int      `json:"ssh_port"`
-		WSURL    string   `json:"ws_url"`
-		Token    string   `json:"token"`
+		DeviceID    string          `json:"device_id"`
+		LANIPs      []string        `json:"lan_ips"`
+		LANPort     int             `json:"lan_port"`
+		SSHPort     int             `json:"ssh_port"`
+		WSURL       string          `json:"ws_url"`
+		DirectWSURL string          `json:"direct_ws_url"`
+		Token       string          `json:"token"`
+		P2PToken    string          `json:"p2p_token"`
+		P2PWSBase   string          `json:"p2p_ws_base"`
+		P2PDirectWS string          `json:"p2p_direct_ws"`
+		ICEServers  []ICEServerJSON `json:"ice_servers"`
 	}
 	if err := json.Unmarshal(body, &resolved); err != nil {
 		return err
@@ -191,21 +201,12 @@ func RunSSHProxy(controlURL, host string, port int, ssoToken, configPath string)
 		}
 	}
 
-	// 2. Fall back to Cloud WSS SSH-TCP tunnel
-	wsEndpoint, err := url.Parse(resolved.WSURL)
-	if err != nil {
-		return err
-	}
-	q := wsEndpoint.Query()
-	q.Set("token", resolved.Token)
-	q.Set("port", fmt.Sprintf("%d", targetPort))
-	wsEndpoint.RawQuery = q.Encode()
-
-	fmt.Fprintf(os.Stderr, "[cf-remote] Cloud WSS SSH tunnel -> %s\n", host)
-	wsConn, _, err := websocket.DefaultDialer.Dial(wsEndpoint.String(), nil)
+	// 2. Try Direct Domestic ECS (~20ms, zero cloudflared detour!), then Cloud WSS fallback
+	wsConn, routeLabel, err := dialSSHTCPBest(resolved.DirectWSURL, resolved.WSURL, resolved.Token, targetPort)
 	if err != nil {
 		return fmt.Errorf("wss ssh dial failed: %w", err)
 	}
+	fmt.Fprintf(os.Stderr, "[cf-remote] %s SSH tunnel -> %s\n", routeLabel, host)
 	defer wsConn.Close()
 
 	done := make(chan struct{}, 2)
@@ -317,21 +318,26 @@ func bridgeSingleTCPConn(clientConn net.Conn, controlURL, host string, remotePor
 	}
 
 	var resolved struct {
-		DeviceID string   `json:"device_id"`
-		LANIPs   []string `json:"lan_ips"`
-		LANPort  int      `json:"lan_port"`
-		WSURL    string   `json:"ws_url"`
-		Token    string   `json:"token"`
+		DeviceID    string          `json:"device_id"`
+		LANIPs      []string        `json:"lan_ips"`
+		LANPort     int             `json:"lan_port"`
+		WSURL       string          `json:"ws_url"`
+		DirectWSURL string          `json:"direct_ws_url"`
+		Token       string          `json:"token"`
+		P2PToken    string          `json:"p2p_token"`
+		P2PWSBase   string          `json:"p2p_ws_base"`
+		P2PDirectWS string          `json:"p2p_direct_ws"`
+		ICEServers  []ICEServerJSON `json:"ice_servers"`
 	}
 	if err := json.Unmarshal(body, &resolved); err != nil {
 		return err
 	}
 
-	// 1. Try 200ms verified LAN direct TCP first
+	// Tier 1: 200ms verified LAN direct TCP (1ms, gigabit)
 	if lanIP := probeVerifiedLAN(resolved.DeviceID, resolved.LANIPs, resolved.LANPort); lanIP != "" {
 		addr := net.JoinHostPort(lanIP, fmt.Sprintf("%d", remotePort))
 		if tcpConn, err := net.DialTimeout("tcp", addr, 500*time.Millisecond); err == nil {
-			log.Printf("[tcp-proxy] LAN direct -> %s", addr)
+			log.Printf("[tcp-proxy] Tier-1 LAN direct -> %s", addr)
 			defer tcpConn.Close()
 			done := make(chan struct{}, 2)
 			go func() {
@@ -347,21 +353,29 @@ func bridgeSingleTCPConn(clientConn net.Conn, controlURL, host string, remotePor
 		}
 	}
 
-	// 2. Cloud WSS fallback
-	wsEndpoint, err := url.Parse(resolved.WSURL)
-	if err != nil {
-		return err
+	// Tier 2: WebRTC P2P XTCP Direct UDP/SCTP hole-punching (~10ms, bypasses ECS bandwidth completely!)
+	if resolved.P2PToken != "" {
+		if err := BridgeConnOverP2PXTCP(
+			clientConn,
+			resolved.P2PDirectWS,
+			resolved.P2PWSBase,
+			resolved.P2PToken,
+			resolved.ICEServers,
+			"127.0.0.1",
+			remotePort,
+		); err == nil {
+			return nil
+		} else {
+			log.Printf("[tcp-proxy] Tier-2 P2P XTCP fallback (%v), using Tier-3 direct domestic ECS", err)
+		}
 	}
-	q := wsEndpoint.Query()
-	q.Set("token", resolved.Token)
-	q.Set("port", fmt.Sprintf("%d", remotePort))
-	wsEndpoint.RawQuery = q.Encode()
 
-	log.Printf("[tcp-proxy] Cloud WSS -> %s:%d", host, remotePort)
-	wsConn, _, err := websocket.DefaultDialer.Dial(wsEndpoint.String(), nil)
+	// Tier 3 (20ms direct domestic ECS) -> Tier 4 (cloudflared WSS fallback)
+	wsConn, routeLabel, err := dialSSHTCPBest(resolved.DirectWSURL, resolved.WSURL, resolved.Token, remotePort)
 	if err != nil {
 		return err
 	}
+	log.Printf("[tcp-proxy] %s -> %s:%d", routeLabel, host, remotePort)
 	defer wsConn.Close()
 
 	done := make(chan struct{}, 2)
@@ -440,4 +454,49 @@ func probeVerifiedLAN(expectedDeviceID string, ips []string, lanPort int) string
 		}
 	}
 	return ""
+}
+
+func dialSSHTCPBest(directWSURL, fallbackWSURL, token string, targetPort int) (*websocket.Conn, string, error) {
+	type cand struct {
+		raw    string
+		label  string
+		direct bool
+	}
+	var cands []cand
+	if strings.TrimSpace(directWSURL) != "" {
+		cands = append(cands, cand{directWSURL, "Tier-3 Direct Domestic ECS (20ms)", true})
+	}
+	if strings.TrimSpace(fallbackWSURL) != "" && fallbackWSURL != directWSURL {
+		cands = append(cands, cand{fallbackWSURL, "Tier-4 Cloud WSS", false})
+	}
+	var lastErr error
+	for _, c := range cands {
+		u, err := url.Parse(c.raw)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		q := u.Query()
+		if token != "" {
+			q.Set("token", token)
+		}
+		if targetPort > 0 {
+			q.Set("port", fmt.Sprintf("%d", targetPort))
+		}
+		u.RawQuery = q.Encode()
+
+		dialer := websocket.Dialer{HandshakeTimeout: 6 * time.Second}
+		if !c.direct {
+			dialer.Proxy = http.ProxyFromEnvironment
+		}
+		conn, _, err := dialer.Dial(u.String(), nil)
+		if err == nil {
+			return conn, c.label, nil
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("no relay websocket URL")
+	}
+	return nil, "", lastErr
 }

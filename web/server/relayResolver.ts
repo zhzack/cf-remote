@@ -5,11 +5,20 @@ export interface ActiveRelayConfig {
   name: string;
   httpUrl: string;
   wsUrl: string;
+  directWsUrl: string;
   turnHost: string;
   turnPort: string;
   relaySecret: string;
   turnSecret: string;
   isFallbackDO: boolean;
+}
+
+function buildDirectWsUrl(turnHost: string, envDirect?: string): string {
+  if (envDirect) return envDirect.replace(/\/+$/, '');
+  if (turnHost && /^\d+\.\d+\.\d+\.\d+$/.test(turnHost.trim())) {
+    return `ws://${turnHost.trim()}:8001/_cf_remote`;
+  }
+  return '';
 }
 
 export async function getActiveRelayConfig(env: Env, origin?: string): Promise<ActiveRelayConfig> {
@@ -19,12 +28,14 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
     ).first<RelayNodeRow>();
 
     if (row) {
+      const turnHost = row.turn_host || '';
       return {
         id: row.id,
         name: row.name,
         httpUrl: row.http_url.replace(/\/+$/, ''),
         wsUrl: row.ws_url.replace(/\/+$/, ''),
-        turnHost: row.turn_host || '',
+        directWsUrl: buildDirectWsUrl(turnHost, env.DIRECT_WS_URL),
+        turnHost,
         turnPort: String(row.turn_port || 3478),
         relaySecret: row.relay_secret,
         turnSecret: row.turn_secret,
@@ -34,12 +45,14 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
   } catch {}
 
   if (env.RELAY_HTTP_URL && env.RELAY_WS_URL) {
+    const turnHost = env.TURN_HOST || '';
     return {
       id: 'default_env',
       name: '默认主中继 (Env)',
       httpUrl: env.RELAY_HTTP_URL.replace(/\/+$/, ''),
       wsUrl: env.RELAY_WS_URL.replace(/\/+$/, ''),
-      turnHost: env.TURN_HOST || '',
+      directWsUrl: buildDirectWsUrl(turnHost, env.DIRECT_WS_URL),
+      turnHost,
       turnPort: env.TURN_PORT || '3478',
       relaySecret: env.RELAY_SECRET || 'rc_dev_relay_secret_change_me',
       turnSecret: env.TURN_SECRET || 'rc_dev_turn_secret_change_me',
@@ -54,6 +67,7 @@ export async function getActiveRelayConfig(env: Env, origin?: string): Promise<A
     name: 'Cloudflare Edge 应急信令',
     httpUrl: `${baseOrigin}/api/edge-relay`,
     wsUrl: `${wsOrigin}/api/edge-ws`,
+    directWsUrl: '',
     turnHost: '',
     turnPort: '3478',
     relaySecret: env.RELAY_SECRET || 'rc_dev_relay_secret_change_me',

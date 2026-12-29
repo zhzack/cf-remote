@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"net"
 	"sync"
 	"time"
 
@@ -61,14 +62,30 @@ type SSHTCPConn struct {
 	StreamID string
 	DeviceID string
 	Conn     *websocket.Conn
+	RawConn  net.Conn
 	mu       sync.Mutex
 }
 
 func (s *SSHTCPConn) WriteBinary(data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.RawConn != nil {
+		_ = s.RawConn.SetWriteDeadline(time.Now().Add(15 * time.Second))
+		_, err := s.RawConn.Write(data)
+		return err
+	}
 	_ = s.Conn.SetWriteDeadline(time.Now().Add(15 * time.Second))
 	return s.Conn.WriteMessage(websocket.BinaryMessage, data)
+}
+
+func (s *SSHTCPConn) Close() error {
+	if s.RawConn != nil {
+		return s.RawConn.Close()
+	}
+	if s.Conn != nil {
+		return s.Conn.Close()
+	}
+	return nil
 }
 
 type JumpDeployWaiter struct {
@@ -154,7 +171,7 @@ func (h *Hub) UnregisterAgent(a *AgentConn) {
 		})
 	}
 	for _, st := range affectedSSH {
-		_ = st.Conn.Close()
+		_ = st.Close()
 	}
 }
 
@@ -335,6 +352,41 @@ func (h *Hub) HandleHTTPProxyResp(reqID string, payload json.RawMessage) {
 	}
 }
 
+// OpenRawTCPStream opens a direct raw TCP bridge (FRP-style port forward) from ECS to target device's local_host:local_port.
+func (h *Hub) OpenRawTCPStream(deviceID, localHost string, localPort int, raw net.Conn) (*SSHTCPConn, error) {
+	h.mu.RLock()
+	agent := h.agents[deviceID]
+	h.mu.RUnlock()
+	if agent == nil {
+		return nil, errors.New("device offline")
+	}
+
+	streamID := randomID("frp_")
+	st := &SSHTCPConn{
+		StreamID: streamID,
+		DeviceID: deviceID,
+		RawConn:  raw,
+	}
+	h.mu.Lock()
+	h.sshStreams[streamID] = st
+	h.mu.Unlock()
+
+	if localHost == "" {
+		localHost = "127.0.0.1"
+	}
+	p, _ := json.Marshal(map[string]interface{}{"host": localHost, "port": localPort})
+	if err := agent.Send(SignalMessage{
+		Type:     "ssh_tcp_open",
+		DeviceID: deviceID,
+		ReqID:    streamID,
+		Payload:  p,
+	}); err != nil {
+		h.CloseSSHTCPStream(streamID, deviceID)
+		return nil, err
+	}
+	return st, nil
+}
+
 // OpenSSHTCPStream opens a raw TCP-over-WSS SSH bridge to target device's local SSH port.
 func (h *Hub) OpenSSHTCPStream(deviceID string, sshPort int, conn *websocket.Conn) (*SSHTCPConn, error) {
 	h.mu.RLock()
@@ -393,7 +445,7 @@ func (h *Hub) HandleSSHTCPFromAgent(msg SignalMessage) {
 		return
 	}
 	if msg.Type == "ssh_tcp_close" {
-		_ = st.Conn.Close()
+		_ = st.Close()
 		h.mu.Lock()
 		delete(h.sshStreams, msg.ReqID)
 		h.mu.Unlock()

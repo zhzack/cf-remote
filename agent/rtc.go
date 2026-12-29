@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"log"
+	"strings"
 	"sync"
 
 	"github.com/pion/webrtc/v4"
@@ -128,6 +129,10 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 				ps.handleTerminalMessage(msg.Data, false)
 			})
+		default:
+			if strings.HasPrefix(label, "tcp:") {
+				ps.attachAgentTCPDataChannel(dc, label)
+			}
 		}
 	})
 

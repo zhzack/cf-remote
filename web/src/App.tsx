@@ -12,6 +12,7 @@ import {
   Terminal,
   Copy,
   Check,
+  Network,
 } from 'lucide-react';
 import { fetchApi } from './api';
 import {
@@ -29,6 +30,7 @@ import { RemoteVNC } from './components/RemoteVNC';
 import { NativeRDPModal } from './components/NativeRDPModal';
 import { ServicesPanel } from './components/ServicesPanel';
 import { RelayNodesPanel } from './components/RelayNodesPanel';
+import { ForwardsPanel } from './components/ForwardsPanel';
 
 interface SessionRouteTarget {
   deviceId: string;
@@ -95,7 +97,7 @@ export default function App() {
   const [ssoUrl, setSsoUrl] = useState('https://auth.b1uegrey.xyz');
   const [isLocalDev, setIsLocalDev] = useState(false);
 
-  const [tab, setTab] = useState<'devices' | 'services' | 'relays' | 'audit'>('devices');
+  const [tab, setTab] = useState<'devices' | 'forwards' | 'services' | 'relays' | 'audit'>('devices');
   const [selectedServiceDeviceId, setSelectedServiceDeviceId] = useState<string>('');
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [latestVersion, setLatestVersion] = useState('');
@@ -627,6 +629,7 @@ export default function App() {
             {(
               [
                 { id: 'devices', label: '设备管理', icon: Laptop },
+                { id: 'forwards', label: '端口穿透 (FRP)', icon: Network },
                 { id: 'services', label: '子服务域名', icon: Globe },
                 { id: 'relays', label: '中继与设置', icon: Server },
                 { id: 'audit', label: '连接审计', icon: History },
@@ -687,6 +690,8 @@ export default function App() {
             onDeleteDevice={handleDeleteDevice}
           />
         )}
+
+        {tab === 'forwards' && <ForwardsPanel devices={devices} onToast={showToast} />}
 
         {tab === 'services' && (
           <ServicesPanel devices={devices} preselectedDeviceId={selectedServiceDeviceId} onToast={showToast} />

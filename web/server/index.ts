@@ -6,6 +6,7 @@ import { devicesRouter } from './routes/devices';
 import { installRouter } from './routes/install';
 import { relaysRouter } from './routes/relays';
 import { servicesRouter, handleSubdomainServiceProxy } from './routes/services';
+import { forwardsRouter } from './routes/forwards';
 import { getActiveRelayConfig } from './relayResolver';
 export { EdgeRelay } from './durable/EdgeRelay';
 
@@ -91,6 +92,20 @@ async function ensureSchema(db: D1Database) {
       updated_at INTEGER NOT NULL
     )`,
     `CREATE INDEX IF NOT EXISTS idx_services_device ON device_services(device_id)`,
+    `CREATE TABLE IF NOT EXISTS device_port_forwards (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      device_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      local_host TEXT DEFAULT '127.0.0.1',
+      local_port INTEGER NOT NULL,
+      remote_port INTEGER UNIQUE NOT NULL,
+      enabled INTEGER DEFAULT 1,
+      remark TEXT DEFAULT '',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_forwards_user ON device_port_forwards(user_id)`,
     `CREATE TABLE IF NOT EXISTS user_settings (
       user_id TEXT PRIMARY KEY,
       webhook_url TEXT DEFAULT '',
@@ -238,6 +253,7 @@ app.route('/api/auth', authRouter);
 app.route('/api/devices', devicesRouter);
 app.route('/api/relays', relaysRouter);
 app.route('/api/services', servicesRouter);
+app.route('/api/forwards', forwardsRouter);
 
 app.all('*', async (c) => {
   if (c.env.ASSETS) {
