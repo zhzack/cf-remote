@@ -8,6 +8,19 @@ function safeParam(v: string | undefined, maxLen = 64): string {
   return (v || '').replace(/[^a-zA-Z0-9._:@/-]/g, '').slice(0, maxLen);
 }
 
+function compareSemverTag(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const pb = b.replace(/^v/i, '').split('.').map((x) => parseInt(x, 10) || 0);
+  const n = Math.max(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    const va = pa[i] || 0;
+    const vb = pb[i] || 0;
+    if (va > vb) return 1;
+    if (va < vb) return -1;
+  }
+  return 0;
+}
+
 // Dual-source binary download: try active domestic ECS cache first, fallback to GitHub Releases with CF Edge Cache
 const FFMPEG_STATIC_MAP: Record<string, string> = {
   'ffmpeg-windows-amd64.gz': 'ffmpeg-win32-x64.gz',
@@ -94,7 +107,7 @@ installRouter.get('/dl/:asset', async (c) => {
         const hData: any = await hResp.json().catch(() => ({}));
         const files: string[] = Array.isArray(hData?.cached_files) ? hData.cached_files : [];
         const cachedTag = String(hData?.cached_tag || '').trim();
-        const isUpToDate = !latestTag || !cachedTag || cachedTag.replace(/^v/i, '') === latestTag.replace(/^v/i, '');
+        const isUpToDate = !latestTag || !cachedTag || compareSemverTag(cachedTag, latestTag) >= 0;
         if (files.includes(asset) && isUpToDate) {
           const dlBase = relay.directHttpUrl || relay.httpUrl;
           return c.redirect(`${dlBase}/dl/${encodeURIComponent(asset)}`, 302);
