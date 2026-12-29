@@ -118,20 +118,28 @@ func BridgeConnOverP2PXTCP(
 
 	// Use ONLY STUN servers (strip TURN relay URLs) so Tier 2 guarantees genuine direct P2P hole-punching
 	var stunOnly []webrtc.ICEServer
+	seenSTUN := map[string]bool{}
+	addSTUN := func(u string) {
+		if u != "" && !seenSTUN[u] {
+			seenSTUN[u] = true
+			stunOnly = append(stunOnly, webrtc.ICEServer{URLs: []string{u}})
+		}
+	}
+	// Prefer our own 20ms domestic ECS STUN (:3478) derived from directWSBase!
+	if directWSBase != "" {
+		if u, err := url.Parse(directWSBase); err == nil && u.Hostname() != "" {
+			addSTUN("stun:" + u.Hostname() + ":3478")
+		}
+	}
 	for _, s := range iceServers {
-		var urls []string
 		for _, u := range s.URLs {
 			if strings.HasPrefix(strings.ToLower(u), "stun:") {
-				urls = append(urls, u)
+				addSTUN(u)
 			}
 		}
-		if len(urls) > 0 {
-			stunOnly = append(stunOnly, webrtc.ICEServer{URLs: urls})
-		}
 	}
-	if len(stunOnly) == 0 {
-		stunOnly = []webrtc.ICEServer{{URLs: []string{"stun:stun.miwifi.com:3478", "stun:stun.qq.com:3478"}}}
-	}
+	addSTUN("stun:stun.miwifi.com:3478")
+	addSTUN("stun:stun.qq.com:3478")
 
 	pc, err := webrtc.NewPeerConnection(webrtc.Configuration{ICEServers: stunOnly})
 	if err != nil {
@@ -219,18 +227,40 @@ func BridgeConnOverP2PXTCP(
 		}
 	}()
 
-	// Wait up to 2.8 seconds for direct P2P hole-punching
+	// Wait up to 3.5 seconds for direct P2P hole-punching
 	select {
 	case <-openedCh:
 		log.Printf("[P2P-XTCP] Direct P2P tunnel established -> %s:%d (zero ECS bandwidth!)", remoteHost, remotePort)
 	case err := <-sigErrCh:
 		return fmt.Errorf("p2p signal error: %w", err)
-	case <-time.After(2800 * time.Millisecond):
+	case <-time.After(3500 * time.Millisecond):
 		return errors.New("p2p hole-punch timeout (symmetric NAT)")
 	}
 
-	// P2P DataChannel is open! Close signaling WS and pump TCP <-> P2P DataChannel directly
-	_ = wsConn.Close()
+	// IMPORTANT: Keep signaling wsConn alive (with heartbeat pings) while P2P DataChannel runs!
+	// Closing wsConn early causes the relay to send `session_end` to the remote Agent, which tears down the PeerSession.
+	stopPing := make(chan struct{})
+	defer close(stopPing)
+	go func() {
+		tk := time.NewTicker(25 * time.Second)
+		defer tk.Stop()
+		for {
+			select {
+			case <-tk.C:
+				wsMu.Lock()
+				_ = wsConn.SetWriteDeadline(time.Now().Add(8 * time.Second))
+				err := wsConn.WriteMessage(websocket.PingMessage, nil)
+				wsMu.Unlock()
+				if err != nil {
+					return
+				}
+			case <-stopPing:
+				return
+			}
+		}
+	}()
+
+	// Pump local TCP <-> P2P DataChannel directly (zero ECS bandwidth!)
 
 	go func() {
 		buf := make([]byte, 16384)
