@@ -186,12 +186,12 @@ func (vs *VideoStreamer) run(ctx context.Context, cfg VideoConfig) {
 	// - Windows: DXGI ddagrab + NVENC/AMF/QSV/libx264
 	// - macOS:   ScreenCaptureKit (cf-mac-capture) or screencapture pipe + Apple VideoToolbox HW H.264 (zero Microphone/Camera popups!)
 	// - Linux:   x11grab + libx264
-	useH264 := (cfg.Mode == "h264" || cfg.Mode == "auto") && HasFFmpeg() && vs.videoTrack != nil
+	useH264 := (cfg.Mode == "h264" || cfg.Mode == "auto") && (HasFFmpeg() || (runtime.GOOS == "darwin" && resolveMacCaptureHelper() != "")) && vs.videoTrack != nil
 	if useH264 {
-		log.Printf("[Video] Starting H.264 ffmpeg stream display=%d (%dx%d) fps=%d scale=%.2f",
+		log.Printf("[Video] Starting H.264 stream display=%d (%dx%d) fps=%d scale=%.2f",
 			cfg.Display, sc.Width, sc.Height, cfg.FPS, cfg.Scale)
-		if err := vs.runFFmpegH264(ctx, sc, cfg); err != nil && !errors.Is(err, context.Canceled) {
-			log.Printf("[Video] H.264 ffmpeg exited (%v), falling back to native JPEG frames", err)
+		if err := vs.runFFmpegH264(ctx, sc, cfg); err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+			log.Printf("[Video] H.264 stream exited (%v), falling back to native JPEG frames", err)
 		} else {
 			return
 		}
@@ -464,7 +464,7 @@ func resolveMacCaptureHelper() string {
 	return ""
 }
 
-func computeH264Bitrate(quality, fps int) string {
+func computeH264BitrateKbps(quality, fps int) int {
 	kbps := 3000
 	switch {
 	case quality < 45:
@@ -486,21 +486,55 @@ func computeH264Bitrate(quality, fps int) string {
 	if kbps > 25000 {
 		kbps = 25000
 	}
-	return fmt.Sprintf("%dk", kbps)
+	return kbps
 }
 
-// runFFmpegH264 uses bundled or system ffmpeg (with DXGI ddagrab + GPU HW encoder on Windows) to stream H.264 Annex-B into WebRTC VideoTrack.
-func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg VideoConfig) error {
-	ffmpegBin := ResolveFFmpegPath()
-	if ffmpegBin == "" {
-		return errors.New("ffmpeg unavailable")
-	}
+func computeH264Bitrate(quality, fps int) string {
+	return fmt.Sprintf("%dk", computeH264BitrateKbps(quality, fps))
+}
 
+// runFFmpegH264 uses native zero-copy VideoToolbox (macOS cf-mac-capture) or bundled/system ffmpeg
+// (DXGI ddagrab + GPU HW encoder on Windows, x11grab on Linux) to stream H.264 Annex-B into WebRTC VideoTrack.
+func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg VideoConfig) error {
 	outW := int(float64(sc.Width)*cfg.Scale) &^ 1
 	outH := int(float64(sc.Height)*cfg.Scale) &^ 1
 	if outW < 320 {
 		outW = sc.Width &^ 1
 		outH = sc.Height &^ 1
+	}
+
+	// Fast path on macOS: zero-copy ScreenCaptureKit (NV12) -> VideoToolbox H.264 Annex-B directly in cf-mac-capture!
+	// Zero BGRA pipe copy, zero CPU swscale, zero ffmpeg process overhead.
+	if runtime.GOOS == "darwin" {
+		if sckBin := resolveMacCaptureHelper(); sckBin != "" {
+			bitrateKbps := computeH264BitrateKbps(cfg.Quality, cfg.FPS)
+			cmd := exec.CommandContext(ctx, sckBin,
+				strconv.Itoa(cfg.Display),
+				strconv.Itoa(outW),
+				strconv.Itoa(outH),
+				strconv.Itoa(cfg.FPS),
+				strconv.Itoa(bitrateKbps),
+			)
+			stdout, err := cmd.StdoutPipe()
+			if err == nil {
+				stderrBuf := &cappedBuffer{max: maxStderrBytes}
+				cmd.Stderr = stderrBuf
+				if startErr := cmd.Start(); startErr == nil {
+					defer func() {
+						if cmd.Process != nil {
+							_ = cmd.Process.Kill()
+						}
+						_ = cmd.Wait()
+					}()
+					return vs.pumpAnnexBToWebRTC(ctx, stdout, stderrBuf, "h264-vt-zc", outW, outH, cfg.FPS)
+				}
+			}
+		}
+	}
+
+	ffmpegBin := ResolveFFmpegPath()
+	if ffmpegBin == "" {
+		return errors.New("ffmpeg unavailable")
 	}
 
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostats"}
@@ -737,8 +771,13 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		_ = cmd.Wait()
 	}()
 
-	vs.notifyInfo(engineLabel, outW, outH, cfg.FPS)
-	frameDur := time.Second / time.Duration(cfg.FPS)
+	return vs.pumpAnnexBToWebRTC(ctx, stdout, stderrBuf, engineLabel, outW, outH, cfg.FPS)
+}
+
+func (vs *VideoStreamer) pumpAnnexBToWebRTC(ctx context.Context, stdout io.Reader, stderrBuf *cappedBuffer, engineLabel string, outW, outH, fps int) error {
+	vs.notifyInfo(engineLabel, outW, outH, fps)
+	defaultDur := time.Second / time.Duration(fps)
+	lastFrameTime := time.Now()
 
 	// Parse H.264 Annex-B NALUs (single slice per frame) and emit clean SPS+PPS+IDR / P-frame samples
 	buf := make([]byte, 128*1024)
@@ -752,9 +791,15 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		}
 		data := append([]byte(nil), frameBuf.Bytes()...)
 		frameBuf.Reset()
+		now := time.Now()
+		dur := now.Sub(lastFrameTime)
+		lastFrameTime = now
+		if dur <= 0 || dur > 250*time.Millisecond {
+			dur = defaultDur
+		}
 		return vs.videoTrack.WriteSample(media.Sample{
 			Data:     data,
-			Duration: frameDur,
+			Duration: dur,
 		})
 	}
 

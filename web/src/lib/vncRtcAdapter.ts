@@ -75,6 +75,9 @@ export class VNCRtcChannelAdapter {
 
   private earlyQueue: ArrayBuffer[] = [];
   private flushingEarly = false;
+  public rxBytes = 0;
+  public txBytes = 0;
+  public rxChunks = 0;
 
   constructor(dc: RTCDataChannel, pc: RTCPeerConnection, ws: WebSocket) {
     this.dc = dc;
@@ -210,12 +213,51 @@ export class VNCRtcChannelAdapter {
     if (this.closed || this.dc.readyState !== 'open') return;
     if (ArrayBuffer.isView(data)) {
       const bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+      this.txBytes += bytes.byteLength;
       this.sendBytes(bytes);
     } else if (data instanceof ArrayBuffer) {
+      this.txBytes += data.byteLength;
       this.sendBytes(new Uint8Array(data));
     } else {
       this.dc.send(data as any);
     }
+  }
+
+  public async getLiveStats(): Promise<{ rttMs: number; route: VNCRtcRoute; rxBytes: number; txBytes: number }> {
+    let rttMs = 0;
+    let route: VNCRtcRoute = 'p2p';
+    try {
+      const stats = await this.pc.getStats();
+      let selectedPair: any = null;
+      const candidates = new Map<string, any>();
+      stats.forEach((report: any) => {
+        if (report.type === 'local-candidate' || report.type === 'remote-candidate') {
+          candidates.set(report.id, report);
+        }
+        if (report.type === 'candidate-pair' && (report.selected || report.nominated || report.state === 'succeeded')) {
+          if (!selectedPair || report.selected || report.nominated) {
+            selectedPair = report;
+          }
+        }
+      });
+      if (selectedPair) {
+        if (typeof selectedPair.currentRoundTripTime === 'number') {
+          rttMs = Math.round(selectedPair.currentRoundTripTime * 1000);
+        }
+        const local = candidates.get(selectedPair.localCandidateId);
+        const remote = candidates.get(selectedPair.remoteCandidateId);
+        if (local?.candidateType === 'relay' || remote?.candidateType === 'relay') {
+          route = 'turn';
+        } else if (
+          local?.candidateType === 'host' &&
+          remote?.candidateType === 'host' &&
+          (isPrivateIPv4(remote?.address || remote?.ip) || isPrivateIPv4(local?.address || local?.ip))
+        ) {
+          route = 'lan';
+        }
+      }
+    } catch {}
+    return { rttMs, route, rxBytes: this.rxBytes, txBytes: this.txBytes };
   }
 
   public close() {
@@ -234,6 +276,8 @@ export class VNCRtcChannelAdapter {
   }
 
   private handleIncomingBuffer(buf: ArrayBuffer) {
+    this.rxBytes += buf.byteLength;
+    this.rxChunks += 1;
     if (this._onmessage && !this.flushingEarly && this.earlyQueue.length === 0) {
       this.emit('message', { data: buf });
       return;

@@ -27,15 +27,60 @@ interface Props {
   onExit: () => void;
 }
 
+interface VNCPrefs {
+  qualityLevel: number;
+  compressionLevel: number;
+  displayFit: 'fit' | 'fill' | 'actual';
+  transportMode: 'auto' | 'rtc' | 'wss';
+  resizeSession: boolean;
+  showDotCursor: boolean;
+}
+
+const VNC_PREFS_KEY = 'cf_remote_vnc_prefs_v1';
+
+function loadVNCPrefs(): VNCPrefs {
+  try {
+    const raw = localStorage.getItem(VNC_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      return {
+        qualityLevel: typeof p.qualityLevel === 'number' ? p.qualityLevel : 6,
+        compressionLevel: typeof p.compressionLevel === 'number' ? p.compressionLevel : 0,
+        displayFit: p.displayFit === 'fill' || p.displayFit === 'actual' ? p.displayFit : 'fit',
+        transportMode: p.transportMode === 'rtc' || p.transportMode === 'wss' ? p.transportMode : 'auto',
+        resizeSession: Boolean(p.resizeSession),
+        showDotCursor: Boolean(p.showDotCursor),
+      };
+    }
+  } catch {}
+  return {
+    qualityLevel: 6,
+    compressionLevel: 0,
+    displayFit: 'fit',
+    transportMode: 'auto',
+    resizeSession: false,
+    showDotCursor: false,
+  };
+}
+
 export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const screenRef = useRef<HTMLDivElement | null>(null);
   const rfbRef = useRef<any>(null);
+  const rtcAdapterRef = useRef<VNCRtcChannelAdapter | null>(null);
+
+  const initialPrefs = useRef<VNCPrefs>(loadVNCPrefs()).current;
 
   const [status, setStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('connecting');
   const [statusMsg, setStatusMsg] = useState('正在建立系统原生 VNC 通道...');
   const [route, setRoute] = useState<'connecting' | VNCRtcRoute | 'wss'>('connecting');
   const [desktopName, setDesktopName] = useState(ticket.device.name);
+  const [vncStats, setVncStats] = useState<{ rttMs: number; rxMbps: number; totalMB: number; fps: number }>({
+    rttMs: 0,
+    rxMbps: 0,
+    totalMB: 0,
+    fps: 0,
+  });
 
   // Cloud D1 encrypted credentials (AES-256-GCM synced across all user devices)
   const [needCreds, setNeedCreds] = useState(false);
@@ -50,15 +95,35 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   const viewOnlyRef = useRef(false);
   viewOnlyRef.current = viewOnly;
 
-  const [displayFit, setDisplayFit] = useState<'fit' | 'fill' | 'actual'>('fit');
+  const [displayFit, setDisplayFit] = useState<'fit' | 'fill' | 'actual'>(initialPrefs.displayFit);
   const [hudVisible, setHudVisible] = useState(false);
-  const [qualityLevel, setQualityLevel] = useState(6);
-  const [compressionLevel, setCompressionLevel] = useState(2);
+  const [qualityLevel, setQualityLevel] = useState(initialPrefs.qualityLevel);
+  const [compressionLevel, setCompressionLevel] = useState(initialPrefs.compressionLevel);
+  const [transportMode, setTransportMode] = useState<'auto' | 'rtc' | 'wss'>(initialPrefs.transportMode);
+  const [resizeSession, setResizeSession] = useState(initialPrefs.resizeSession);
+  const [showDotCursor, setShowDotCursor] = useState(initialPrefs.showDotCursor);
+  const [reconnectSeq, setReconnectSeq] = useState(0);
   const [portInput, setPortInput] = useState(ticket.port || 5900);
   const [showSettings, setShowSettings] = useState(false);
   const [showClipboard, setShowClipboard] = useState(false);
   const [clipText, setClipText] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        VNC_PREFS_KEY,
+        JSON.stringify({
+          qualityLevel,
+          compressionLevel,
+          displayFit,
+          transportMode,
+          resizeSession,
+          showDotCursor,
+        })
+      );
+    } catch {}
+  }, [qualityLevel, compressionLevel, displayFit, transportMode, resizeSession, showDotCursor]);
 
   const toggleViewOnly = (force?: boolean) => {
     const next = force !== undefined ? force : !viewOnlyRef.current;
@@ -125,16 +190,17 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
 
     let rfb: any = null;
     let rtcAdapter: VNCRtcChannelAdapter | null = null;
+    let statsTimer: number | null = null;
 
     const startConnection = async () => {
-      if (ticket.rtc) {
+      if (ticket.rtc && transportMode !== 'wss') {
         setStatusMsg(`正在尝试 WebRTC 直连 ${ticket.device.name} 原生 VNC (:${ticket.port})...`);
         try {
           const res = await connectVNCOverRTC({
             rtc: ticket.rtc,
             deviceId: ticket.device.id,
             port: ticket.port,
-            timeoutMs: 3500,
+            timeoutMs: 4000,
             signal: abortCtrl.signal,
             onRouteUpdate: (nextRoute) => {
               if (!cancelled) setRoute(nextRoute);
@@ -145,9 +211,15 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             return;
           }
           rtcAdapter = res.adapter;
+          rtcAdapterRef.current = res.adapter;
           setRoute(res.route);
-        } catch {
+        } catch (err: any) {
           if (cancelled) return;
+          if (transportMode === 'rtc') {
+            setStatus('error');
+            setStatusMsg(`强制 WebRTC 直连失败：${err?.message || '连接超时'}，请切换为「自动」或「WSS」`);
+            return;
+          }
           setRoute('wss');
           setStatusMsg(`WebRTC 未连通，已自动切换至云端 WSS 隧道连接 (:${ticket.port})...`);
         }
@@ -168,12 +240,48 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             });
         rfb.scaleViewport = displayFit !== 'actual';
         rfb.clipViewport = false;
-        rfb.resizeSession = false;
+        rfb.resizeSession = resizeSession;
         rfb.viewOnly = false;
         rfb.qualityLevel = qualityLevel;
         rfb.compressionLevel = compressionLevel;
-        rfb.showDotCursor = false;
+        rfb.showDotCursor = showDotCursor;
         rfbRef.current = rfb;
+
+        // Live 1s telemetry collector (RTT, RX Mbps, Total MB, and estimated RFB update FPS)
+        let prevRx = 0;
+        let prevFlushes = 0;
+        let prevTs = performance.now();
+        let fbuCount = 0;
+        const origFlip = rfb?._display?.flip?.bind(rfb._display);
+        if (rfb?._display && typeof origFlip === 'function') {
+          rfb._display.flip = (...args: any[]) => {
+            fbuCount += 1;
+            return origFlip(...args);
+          };
+        }
+        statsTimer = window.setInterval(async () => {
+          if (cancelled) return;
+          const now = performance.now();
+          const dt = Math.max(0.2, (now - prevTs) / 1000);
+          prevTs = now;
+          const fps = Math.round((fbuCount - prevFlushes) / dt);
+          prevFlushes = fbuCount;
+
+          if (rtcAdapter) {
+            const st = await rtcAdapter.getLiveStats();
+            const rxDelta = Math.max(0, st.rxBytes - prevRx);
+            prevRx = st.rxBytes;
+            setRoute(st.route);
+            setVncStats({
+              rttMs: st.rttMs,
+              rxMbps: Number(((rxDelta * 8) / dt / 1e6).toFixed(2)),
+              totalMB: Number((st.rxBytes / (1024 * 1024)).toFixed(1)),
+              fps,
+            });
+          } else {
+            setVncStats((prev) => ({ ...prev, fps }));
+          }
+        }, 1000);
 
         rfb.addEventListener('connect', () => {
           if (cancelled) return;
@@ -240,6 +348,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     return () => {
       cancelled = true;
       abortCtrl.abort();
+      if (statsTimer !== null) window.clearInterval(statsTimer);
       try {
         rfb?.disconnect();
       } catch {}
@@ -247,8 +356,9 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
         rtcAdapter?.close();
       } catch {}
       rfbRef.current = null;
+      rtcAdapterRef.current = null;
     };
-  }, [ticket]);
+  }, [ticket, transportMode, reconnectSeq]);
 
   const submitCredentials = (e: React.FormEvent) => {
     e.preventDefault();
@@ -358,6 +468,15 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             <RouteIcon className="w-3 h-3" />
             {routeBadge.text}
           </span>
+
+          {status === 'connected' && (
+            <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border border-slate-700/80 bg-slate-900/90 text-[11px] font-mono text-slate-300">
+              {vncStats.rttMs > 0 && <span className="text-emerald-300">{vncStats.rttMs}ms</span>}
+              <span>{vncStats.fps}fps</span>
+              {vncStats.rxMbps > 0 && <span className="text-amber-300">{vncStats.rxMbps.toFixed(1)}Mbps</span>}
+              <span className="text-slate-500">VNC·Q{qualityLevel}/C{compressionLevel}</span>
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -457,29 +576,55 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       </div>
       )}
 
-      {/* Quality & Port Popover */}
+      {/* Quality, Transport & Port Popover */}
       {showSettings && (
-        <div className="absolute right-3 top-12 z-50 w-72 rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3 text-xs">
+        <div className="absolute right-3 top-12 z-50 w-80 rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3.5 text-xs max-h-[82vh] overflow-y-auto">
           <div className="flex items-center justify-between font-medium text-white">
-            <span>原生 VNC 画质与端口</span>
+            <span>原生 VNC 传输、画质与操控</span>
             <button onClick={() => setShowSettings(false)}>
               <X className="w-3.5 h-3.5 text-slate-400" />
             </button>
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">画质预设（弱网可切低画质）</label>
+            <label className="block text-slate-400 mb-1">传输通道模式（更改后立即重连）</label>
             <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: '自动(P2P优先)' },
+                  { id: 'rtc', label: '仅 WebRTC' },
+                  { id: 'wss', label: '仅 WSS' },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  onClick={() => setTransportMode(m.id)}
+                  className={`py-1.5 rounded-lg border text-[11px] ${
+                    transportMode === m.id
+                      ? 'bg-violet-600 border-violet-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-slate-400 mb-1">画质与流畅度预设（局域网/P2P 建议压缩 0）</label>
+            <div className="grid grid-cols-4 gap-1.5">
               {[
-                { label: '省流', q: 2, c: 7 },
-                { label: '均衡', q: 6, c: 2 },
+                { label: '极速', q: 2, c: 0 },
+                { label: '均衡', q: 6, c: 0 },
+                { label: '高清', q: 8, c: 0 },
                 { label: '原画', q: 9, c: 0 },
               ].map((p) => (
                 <button
                   key={p.label}
                   onClick={() => applyQuality(p.q, p.c)}
                   className={`py-1.5 rounded-lg border ${
-                    qualityLevel === p.q
+                    qualityLevel === p.q && compressionLevel === p.c
                       ? 'bg-sky-600 border-sky-500 text-white'
                       : 'bg-slate-800 border-slate-700 text-slate-300'
                   }`}
@@ -490,7 +635,111 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             </div>
           </div>
 
-          <div>
+          <div className="space-y-2">
+            <div>
+              <div className="flex justify-between text-[11px] text-slate-400 mb-0.5">
+                <span>JPEG 画质等级</span>
+                <span className="font-mono text-sky-300">{qualityLevel} / 9</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={9}
+                value={qualityLevel}
+                onChange={(e) => applyQuality(Number(e.target.value), compressionLevel)}
+                className="w-full accent-sky-500"
+              />
+            </div>
+            <div>
+              <div className="flex justify-between text-[11px] text-slate-400 mb-0.5">
+                <span>Zlib 压缩等级（0 = 最低延迟）</span>
+                <span className="font-mono text-amber-300">{compressionLevel} / 9</span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={9}
+                value={compressionLevel}
+                onChange={(e) => applyQuality(qualityLevel, Number(e.target.value))}
+                className="w-full accent-amber-500"
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5 pt-1 border-t border-slate-800">
+            <label className="flex items-center justify-between text-[11px] text-slate-300 cursor-pointer">
+              <span>自适应远端分辨率 (resizeSession)</span>
+              <input
+                type="checkbox"
+                checked={resizeSession}
+                onChange={(e) => {
+                  const v = e.target.checked;
+                  setResizeSession(v);
+                  if (rfbRef.current) rfbRef.current.resizeSession = v;
+                }}
+              />
+            </label>
+            <label className="flex items-center justify-between text-[11px] text-slate-300 cursor-pointer">
+              <span>显示圆点辅助光标 (showDotCursor)</span>
+              <input
+                type="checkbox"
+                checked={showDotCursor}
+                onChange={(e) => {
+                  const v = e.target.checked;
+                  setShowDotCursor(v);
+                  if (rfbRef.current) rfbRef.current.showDotCursor = v;
+                }}
+              />
+            </label>
+          </div>
+
+          <div className="space-y-1.5 pt-1 border-t border-slate-800">
+            <label className="block text-[11px] text-slate-400">发送快捷组合键</label>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                onClick={() => {
+                  if (!rfbRef.current) return;
+                  rfbRef.current.sendKey(0xffe7, 'MetaLeft', true);
+                  rfbRef.current.sendKey(0x0020, 'Space', true);
+                  rfbRef.current.sendKey(0x0020, 'Space', false);
+                  rfbRef.current.sendKey(0xffe7, 'MetaLeft', false);
+                }}
+                className="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+              >
+                ⌘ + Space
+              </button>
+              <button
+                onClick={() => {
+                  if (!rfbRef.current) return;
+                  rfbRef.current.sendKey(0xffe7, 'MetaLeft', true);
+                  rfbRef.current.sendKey(0xff09, 'Tab', true);
+                  rfbRef.current.sendKey(0xff09, 'Tab', false);
+                  rfbRef.current.sendKey(0xffe7, 'MetaLeft', false);
+                }}
+                className="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+              >
+                ⌘ + Tab
+              </button>
+              <button
+                onClick={() => rfbRef.current?.sendCtrlAltDel?.()}
+                className="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+              >
+                Ctrl + Alt + Del
+              </button>
+              <button
+                onClick={() => {
+                  if (!rfbRef.current) return;
+                  rfbRef.current.sendKey(0xff1b, 'Escape', true);
+                  rfbRef.current.sendKey(0xff1b, 'Escape', false);
+                }}
+                className="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700"
+              >
+                Esc
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-1 border-t border-slate-800">
             <label className="block text-slate-400 mb-1">目标机 VNC 端口（默认 5900）</label>
             <div className="flex gap-2">
               <input
@@ -502,13 +751,18 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
               <button
                 onClick={() => {
                   setShowSettings(false);
-                  onChangePort(portInput);
+                  if (portInput !== ticket.port) onChangePort(portInput);
+                  else setReconnectSeq((n) => n + 1);
                 }}
                 className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium"
               >
                 重连
               </button>
             </div>
+          </div>
+
+          <div className="rounded-lg bg-slate-900/80 border border-slate-800 p-2 text-[10px] text-slate-400 leading-relaxed">
+            提示：苹果自带屏幕共享（VNC/RFB）本质是分块位图传输（非 H.264 视频），帧率通常在 15–30fps；如需 60fps+ 丝滑画面，请使用「网页桌面 (H.264)」。
           </div>
 
           <button
@@ -661,6 +915,22 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             displayFit === 'actual' ? 'overflow-auto' : ''
           }`}
         />
+
+        {/* Always-visible compact bottom-right live telemetry pill (click to open HUD) */}
+        {status === 'connected' && !effectiveHudShown && (
+          <button
+            onClick={() => setHudVisible(true)}
+            title="点击展开控制栏（或按 Ctrl+Alt+H）"
+            className="fixed bottom-2.5 right-3 z-30 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-950/75 hover:bg-slate-900/95 border border-slate-700/60 text-[10px] font-mono text-slate-300 backdrop-blur transition shadow-lg"
+          >
+            <RouteIcon className="w-3 h-3 text-emerald-400" />
+            <span className="text-emerald-300">{routeBadge.text}</span>
+            {vncStats.rttMs > 0 && <span>· {vncStats.rttMs}ms</span>}
+            <span className="text-sky-300">· {vncStats.fps}fps</span>
+            {vncStats.rxMbps > 0 && <span className="text-amber-300">· {vncStats.rxMbps.toFixed(1)}Mbps</span>}
+            <span className="text-slate-500">(VNC)</span>
+          </button>
+        )}
       </div>
     </div>
   );
