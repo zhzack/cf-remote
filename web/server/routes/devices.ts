@@ -1101,23 +1101,132 @@ devicesRouter.post('/:id/rdp-ticket', requireAuth, async (c) => {
   });
 });
 
-// 10c. Encrypted per-device VNC & SSH credentials stored in user's Cloudflare D1 database (AES-256-GCM)
+// 10b-3. Create a Browser Web RDP (Guacamole FreeRDP2 over 23ms WebRTC UDP / WSS fallback) ticket
+devicesRouter.post('/:id/web-rdp-ticket', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => ({}));
+  const port = Math.min(65535, Math.max(1, parseInt(String(body.port || 3389), 10) || 3389));
+
+  const row = await c.env.DB.prepare('SELECT * FROM devices WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first<DeviceRow>();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const origin = new URL(c.req.url).origin;
+  const active = await getActiveRelayConfig(c.env, origin);
+  if (active.isFallbackDO) {
+    return c.json({ error: '当前处于无 ECS 应急模式，网页 RDP 需要中继节点上的 guacd 引擎' }, 400);
+  }
+
+  const exp = Math.floor(Date.now() / 1000) + 1800;
+  const token = await signRelayTicket(
+    {
+      kind: 'web_rdp',
+      device_id: row.id,
+      user_id: user.id,
+      port,
+      exp,
+    },
+    active.relaySecret
+  );
+
+  const wsUrl = `${active.wsUrl}/ws/web-rdp?token=${encodeURIComponent(token)}`;
+  const iceServers = await buildICEServers(user.id, active.turnHost, active.turnPort, active.turnSecret, 24 * 3600);
+
+  const ip = c.req.header('cf-connecting-ip') || c.req.header('x-forwarded-for') || '';
+  try {
+    await c.env.DB.prepare(
+      'INSERT INTO audit_logs (id, user_id, device_id, action, mode, client_ip, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    )
+      .bind('aud_' + randomHex(6), user.id, row.id, 'connect', 'web-rdp', ip, Date.now())
+      .run();
+  } catch {}
+
+  return c.json({
+    ws_url: wsUrl,
+    offer_url: `/api/devices/${row.id}/web-rdp-offer`,
+    port,
+    ice_servers: iceServers,
+    device: {
+      id: row.id,
+      name: row.name,
+      slug: row.slug || '',
+      os: row.os,
+      arch: row.arch,
+      hostname: row.hostname,
+    },
+  });
+});
+
+// 10b-4. Exchange WebRTC SDP Offer with ECS remote-relay for 23ms direct UDP Web RDP
+devicesRouter.post('/:id/web-rdp-offer', requireAuth, async (c) => {
+  const user = c.get('user');
+  const id = c.req.param('id');
+  const body = await c.req.json().catch(() => null);
+  if (!body || !body.offer) {
+    return c.json({ error: '缺少 WebRTC Offer' }, 400);
+  }
+
+  const row = await c.env.DB.prepare('SELECT id FROM devices WHERE id = ? AND user_id = ?')
+    .bind(id, user.id)
+    .first<{ id: string }>();
+  if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
+
+  const origin = new URL(c.req.url).origin;
+  const active = await getActiveRelayConfig(c.env, origin);
+  if (active.isFallbackDO) {
+    return c.json({ error: '当前处于无 ECS 应急模式' }, 400);
+  }
+
+  const rdpPort = Math.min(65535, Math.max(1, parseInt(String(body.port || 3389), 10) || 3389));
+  try {
+    const res = await fetch(`${active.httpUrl}/internal/web-rdp/offer`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Relay-Secret': active.relaySecret,
+      },
+      body: JSON.stringify({
+        offer: body.offer,
+        device_id: row.id,
+        rdp_port: rdpPort,
+        username: String(body.username || ''),
+        password: String(body.password || ''),
+        domain: String(body.domain || ''),
+        width: Number(body.width || 1440),
+        height: Number(body.height || 900),
+        dpi: Number(body.dpi || 96),
+        security: String(body.security || 'any'),
+        color_depth: Number(body.color_depth || 24),
+      }),
+    });
+    const data: any = await res.json().catch(() => ({ error: `ECS 返回异常 (${res.status})` }));
+    if (!res.ok) return c.json(data, res.status as any);
+    return c.json(data);
+  } catch (e: any) {
+    return c.json({ error: e.message || '连接 ECS Web RDP 网关失败' }, 502);
+  }
+});
+
+// 10c. Encrypted per-device VNC, SSH & RDP credentials stored in user's Cloudflare D1 database (AES-256-GCM)
 devicesRouter.get('/:id/credentials', requireAuth, async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
-  const row = await c.env.DB.prepare('SELECT id, vnc_creds_enc, ssh_creds_enc FROM devices WHERE id = ? AND user_id = ?')
+  const row = await c.env.DB.prepare('SELECT id, vnc_creds_enc, ssh_creds_enc, rdp_creds_enc FROM devices WHERE id = ? AND user_id = ?')
     .bind(id, user.id)
-    .first<{ id: string; vnc_creds_enc?: string; ssh_creds_enc?: string }>();
+    .first<{ id: string; vnc_creds_enc?: string; ssh_creds_enc?: string; rdp_creds_enc?: string }>();
   if (!row) return c.json({ error: '设备不存在或无权限' }, 404);
 
   const jwtSecret = resolveJwtSecret(c);
   if (!jwtSecret) return c.json({ error: '服务端未配置 JWT_SECRET' }, 500);
   const vaultSecret = c.env.VAULT_SECRET || jwtSecret;
-  const [vnc, ssh] = await Promise.all([
+  const [vnc, ssh, rdp] = await Promise.all([
     decryptVaultJson<{ username?: string; password?: string }>(row.vnc_creds_enc, vaultSecret, jwtSecret),
     decryptVaultJson<{ username?: string; password?: string; private_key?: string; port?: number }>(row.ssh_creds_enc, vaultSecret, jwtSecret),
+    decryptVaultJson<{ username?: string; password?: string; domain?: string; security?: string }>(row.rdp_creds_enc, vaultSecret, jwtSecret),
   ]);
-  return c.json({ vnc, ssh });
+  return c.json({ vnc, ssh, rdp });
 });
 
 devicesRouter.put('/:id/credentials', requireAuth, async (c) => {
@@ -1145,6 +1254,12 @@ devicesRouter.put('/:id/credentials', requireAuth, async (c) => {
       .bind(enc, now, id, user.id)
       .run();
   }
+  if (body.rdp !== undefined) {
+    const enc = body.rdp ? await encryptVaultJson(body.rdp, vaultSecret) : '';
+    await c.env.DB.prepare('UPDATE devices SET rdp_creds_enc = ?, updated_at = ? WHERE id = ? AND user_id = ?')
+      .bind(enc, now, id, user.id)
+      .run();
+  }
   return c.json({ ok: true });
 });
 
@@ -1161,8 +1276,12 @@ devicesRouter.delete('/:id/credentials', requireAuth, async (c) => {
     await c.env.DB.prepare("UPDATE devices SET ssh_creds_enc = '', updated_at = ? WHERE id = ? AND user_id = ?")
       .bind(now, id, user.id)
       .run();
+  } else if (kind === 'rdp') {
+    await c.env.DB.prepare("UPDATE devices SET rdp_creds_enc = '', updated_at = ? WHERE id = ? AND user_id = ?")
+      .bind(now, id, user.id)
+      .run();
   } else {
-    await c.env.DB.prepare("UPDATE devices SET vnc_creds_enc = '', ssh_creds_enc = '', updated_at = ? WHERE id = ? AND user_id = ?")
+    await c.env.DB.prepare("UPDATE devices SET vnc_creds_enc = '', ssh_creds_enc = '', rdp_creds_enc = '', updated_at = ? WHERE id = ? AND user_id = ?")
       .bind(now, id, user.id)
       .run();
   }

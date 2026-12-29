@@ -33,6 +33,7 @@ interface Props {
   onAddDevice: () => void;
   onConnect: (device: DeviceItem, mode: 'full' | 'terminal' | 'ssh') => void;
   onConnectVNC: (device: DeviceItem, port?: number) => void;
+  onConnectWebRDP: (device: DeviceItem, port?: number) => void;
   onConnectRDP: (device: DeviceItem, port?: number) => void;
   onPushUpdate: (deviceId?: string) => Promise<void>;
   onOpenServices: (deviceId: string) => void;
@@ -91,6 +92,7 @@ export const DeviceList: React.FC<Props> = ({
   onAddDevice,
   onConnect,
   onConnectVNC,
+  onConnectWebRDP,
   onConnectRDP,
   onPushUpdate,
   onOpenServices,
@@ -552,15 +554,26 @@ export const DeviceList: React.FC<Props> = ({
                     </button>
                   )}
                   {d.has_rdp && (
-                    <button
-                      disabled={!d.online}
-                      onClick={() => onConnectRDP(d, 3389)}
-                      className="flex-1 min-w-[82px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-indigo-600/90 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
-                      title="一键拉起 Windows 原生远程桌面 (mstsc / RDP 3389)"
-                    >
-                      <Monitor className="w-3.5 h-3.5" />
-                      原生RDP
-                    </button>
+                    <>
+                      <button
+                        disabled={!d.online}
+                        onClick={() => onConnectWebRDP(d, 3389)}
+                        className="flex-1 min-w-[82px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-blue-600/90 hover:bg-blue-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
+                        title="浏览器原生网页 RDP（23ms WebRTC 直连国内 ECS guacd，免客户端）"
+                      >
+                        <Globe className="w-3.5 h-3.5" />
+                        网页RDP
+                      </button>
+                      <button
+                        disabled={!d.online}
+                        onClick={() => onConnectRDP(d, 3389)}
+                        className="flex-1 min-w-[82px] inline-flex items-center justify-center gap-1 px-2.5 py-2 rounded-xl bg-indigo-600/90 hover:bg-indigo-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-medium transition"
+                        title="一键拉起 Windows 原生远程桌面 (mstsc / RDP 3389)"
+                      >
+                        <Monitor className="w-3.5 h-3.5" />
+                        原生RDP
+                      </button>
+                    </>
                   )}
                   {d.has_vnc && (
                     <button

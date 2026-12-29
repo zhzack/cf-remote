@@ -22,6 +22,7 @@ import {
   RDPTicketResponse,
   UserSession,
   VNCTicketResponse,
+  WebRDPTicketResponse,
 } from './types';
 import { DeviceList } from './components/DeviceList';
 
@@ -33,6 +34,9 @@ const RemoteDesktop = React.lazy(() =>
 );
 const RemoteVNC = React.lazy(() =>
   import('./components/RemoteVNC').then((m) => ({ default: m.RemoteVNC }))
+);
+const RemoteRDP = React.lazy(() =>
+  import('./components/RemoteRDP').then((m) => ({ default: m.RemoteRDP }))
 );
 const NativeRDPModal = React.lazy(() =>
   import('./components/NativeRDPModal').then((m) => ({ default: m.NativeRDPModal }))
@@ -63,6 +67,7 @@ const PanelFallback = (
 
 function auditModeLabel(mode: string): string {
   if (mode === 'vnc' || mode.startsWith('native-vnc')) return '原生 VNC';
+  if (mode === 'web-rdp') return '网页 RDP';
   if (mode === 'rdp' || mode.startsWith('native-rdp')) return '原生 RDP';
   if (mode === 'ssh') return 'SSH 密码终端';
   if (mode === 'terminal') return '远程终端';
@@ -71,7 +76,7 @@ function auditModeLabel(mode: string): string {
 
 interface SessionRouteTarget {
   deviceId: string;
-  mode: 'full' | 'terminal' | 'ssh' | 'vnc';
+  mode: 'full' | 'terminal' | 'ssh' | 'vnc' | 'rdp';
   display: number;
   port: number;
 }
@@ -79,22 +84,25 @@ interface SessionRouteTarget {
 function parseSessionRoute(): SessionRouteTarget | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
-  const pathMatch = window.location.pathname.match(/^\/session\/(desktop|full|vnc|ssh|terminal)\/([^/?#]+)/i);
+  const pathMatch = window.location.pathname.match(/^\/session\/(desktop|full|vnc|rdp|ssh|terminal)\/([^/?#]+)/i);
   if (pathMatch) {
     const rawMode = pathMatch[1].toLowerCase();
     const mode: SessionRouteTarget['mode'] =
       rawMode === 'vnc'
         ? 'vnc'
+        : rawMode === 'rdp'
+        ? 'rdp'
         : rawMode === 'ssh'
         ? 'ssh'
         : rawMode === 'terminal'
         ? 'terminal'
         : 'full';
+    const defaultPort = mode === 'rdp' ? 3389 : 5900;
     return {
       deviceId: decodeURIComponent(pathMatch[2]),
       mode,
       display: parseInt(params.get('display') || '0', 10) || 0,
-      port: parseInt(params.get('port') || '5900', 10) || 5900,
+      port: parseInt(params.get('port') || String(defaultPort), 10) || defaultPort,
     };
   }
   const autoId = params.get('auto_connect');
@@ -103,16 +111,19 @@ function parseSessionRoute(): SessionRouteTarget | null {
     const mode: SessionRouteTarget['mode'] =
       rawMode === 'vnc'
         ? 'vnc'
+        : rawMode === 'rdp'
+        ? 'rdp'
         : rawMode === 'ssh'
         ? 'ssh'
         : rawMode === 'terminal'
         ? 'terminal'
         : 'full';
+    const defaultPort = mode === 'rdp' ? 3389 : 5900;
     return {
       deviceId: autoId,
       mode,
       display: parseInt(params.get('display') || '0', 10) || 0,
-      port: parseInt(params.get('port') || '5900', 10) || 5900,
+      port: parseInt(params.get('port') || String(defaultPort), 10) || defaultPort,
     };
   }
   return null;
@@ -146,6 +157,7 @@ export default function App() {
   const [pairOpen, setPairOpen] = useState(false);
   const [activeTicket, setActiveTicket] = useState<ConnectTicketResponse | null>(null);
   const [activeVNCTicket, setActiveVNCTicket] = useState<VNCTicketResponse | null>(null);
+  const [activeWebRDPTicket, setActiveWebRDPTicket] = useState<WebRDPTicketResponse | null>(null);
   const [activeRDPTicket, setActiveRDPTicket] = useState<RDPTicketResponse | null>(null);
   const [initialDisplay, setInitialDisplay] = useState<number>(() => parseSessionRoute()?.display || 0);
   const [sessionRoute, setSessionRoute] = useState<SessionRouteTarget | null>(() => parseSessionRoute());
@@ -289,7 +301,7 @@ export default function App() {
     setUser(null);
   };
 
-  // Direct session tab connection (/session/desktop|vnc|ssh|terminal/:deviceId) — zero homepage flash!
+  // Direct session tab connection (/session/desktop|vnc|rdp|ssh|terminal/:deviceId) — zero homepage flash!
   const startSessionRoute = useCallback(
     async (target: SessionRouteTarget) => {
       setSessionError('');
@@ -298,6 +310,7 @@ export default function App() {
       const cleanUrl = new URL(`/session/${modePath}/${encodeURIComponent(target.deviceId)}`, window.location.origin);
       if (target.mode === 'full' && target.display > 0) cleanUrl.searchParams.set('display', String(target.display));
       if (target.mode === 'vnc' && target.port !== 5900) cleanUrl.searchParams.set('port', String(target.port));
+      if (target.mode === 'rdp' && target.port !== 3389) cleanUrl.searchParams.set('port', String(target.port));
       if (window.location.pathname + window.location.search !== cleanUrl.pathname + cleanUrl.search) {
         window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search);
       }
@@ -311,6 +324,16 @@ export default function App() {
           setActiveVNCTicket(ticket);
         } catch (e: any) {
           setSessionError(e.message || '建立原生 VNC 通道失败');
+        }
+      } else if (target.mode === 'rdp') {
+        try {
+          const ticket = await fetchApi<WebRDPTicketResponse>(`/api/devices/${target.deviceId}/web-rdp-ticket`, {
+            method: 'POST',
+            body: JSON.stringify({ port: target.port }),
+          });
+          setActiveWebRDPTicket(ticket);
+        } catch (e: any) {
+          setSessionError(e.message || '建立网页 RDP 通道失败');
         }
       } else {
         try {
@@ -329,9 +352,9 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (!user || !sessionRoute || activeTicket || activeVNCTicket) return;
+    if (!user || !sessionRoute || activeTicket || activeVNCTicket || activeWebRDPTicket) return;
     startSessionRoute(sessionRoute);
-  }, [user, sessionRoute, activeTicket, activeVNCTicket, startSessionRoute]);
+  }, [user, sessionRoute, activeTicket, activeVNCTicket, activeWebRDPTicket, startSessionRoute]);
 
   // Update browser tab title to active remote device
   useEffect(() => {
@@ -341,10 +364,14 @@ export default function App() {
       document.title = `${activeTicket.device.name} · ${modeLabel} - cf-remote`;
     } else if (activeVNCTicket) {
       document.title = `${activeVNCTicket.device.name} · 原生VNC - cf-remote`;
+    } else if (activeWebRDPTicket) {
+      document.title = `${activeWebRDPTicket.device.name} · 网页RDP - cf-remote`;
     } else if (sessionRoute) {
       const modeLabel =
         sessionRoute.mode === 'vnc'
           ? '原生VNC'
+          : sessionRoute.mode === 'rdp'
+          ? '网页RDP'
           : sessionRoute.mode === 'ssh'
           ? 'SSH'
           : sessionRoute.mode === 'terminal'
@@ -354,19 +381,21 @@ export default function App() {
     } else {
       document.title = 'cf-remote · 跨平台远程控制';
     }
-  }, [activeTicket, activeVNCTicket, sessionRoute]);
+  }, [activeTicket, activeVNCTicket, activeWebRDPTicket, sessionRoute]);
 
   // Open remote control session directly on clean /session/<mode>/<id> route in a new browser tab
-  const openSessionInNewTab = (device: { id: string }, mode: 'full' | 'terminal' | 'ssh' | 'vnc', port = 5900) => {
+  const openSessionInNewTab = (device: { id: string }, mode: 'full' | 'terminal' | 'ssh' | 'vnc' | 'rdp', port?: number) => {
     const modePath = mode === 'full' ? 'desktop' : mode;
     const url = new URL(`/session/${modePath}/${encodeURIComponent(device.id)}`, window.location.origin);
-    if (mode === 'vnc' && port !== 5900) url.searchParams.set('port', String(port));
+    if (mode === 'vnc' && port && port !== 5900) url.searchParams.set('port', String(port));
+    if (mode === 'rdp' && port && port !== 3389) url.searchParams.set('port', String(port));
     const win = window.open(url.toString(), '_blank');
     if (win) {
       win.focus();
     } else {
       // Fallback if popup blocker prevents new tab
-      if (mode === 'vnc') handleConnectVNC(device, port);
+      if (mode === 'vnc') handleConnectVNC(device, port || 5900);
+      else if (mode === 'rdp') handleConnectWebRDP(device, port || 3389);
       else handleConnect(device, mode);
     }
   };
@@ -394,6 +423,18 @@ export default function App() {
       setActiveVNCTicket(ticket);
     } catch (e: any) {
       showToast(e.message || '建立原生 VNC 通道失败');
+    }
+  };
+
+  const handleConnectWebRDP = async (device: { id: string }, port = 3389) => {
+    try {
+      const ticket = await fetchApi<WebRDPTicketResponse>(`/api/devices/${device.id}/web-rdp-ticket`, {
+        method: 'POST',
+        body: JSON.stringify({ port }),
+      });
+      setActiveWebRDPTicket(ticket);
+    } catch (e: any) {
+      showToast(e.message || '建立网页 RDP 通道失败');
     }
   };
 
@@ -504,11 +545,12 @@ export default function App() {
     );
   }
 
-  // Direct session route view (/session/desktop|vnc|ssh|terminal/:deviceId) — never flashes homepage!
+  // Direct session route view (/session/desktop|vnc|rdp|ssh|terminal/:deviceId) — never flashes homepage!
   if (sessionRoute) {
     const exitSession = () => {
       setActiveTicket(null);
       setActiveVNCTicket(null);
+      setActiveWebRDPTicket(null);
       setInitialDisplay(0);
       window.close();
       // Fallback if browser blocks window.close() (e.g., user typed URL directly)
@@ -538,10 +580,23 @@ export default function App() {
         </Suspense>
       );
     }
+    if (activeWebRDPTicket) {
+      return (
+        <Suspense fallback={FullscreenFallback}>
+          <RemoteRDP
+            ticket={activeWebRDPTicket}
+            onChangePort={(port) => handleConnectWebRDP(activeWebRDPTicket.device, port)}
+            onExit={exitSession}
+          />
+        </Suspense>
+      );
+    }
 
     const modeTitle =
       sessionRoute.mode === 'vnc'
         ? '系统原生 VNC'
+        : sessionRoute.mode === 'rdp'
+        ? '网页 RDP'
         : sessionRoute.mode === 'ssh'
         ? 'SSH 密码终端'
         : sessionRoute.mode === 'terminal'
@@ -585,7 +640,7 @@ export default function App() {
   }
 
   // Dedicated Device Portal view when visited via https://r-<slug>.b1uegrey.xyz
-  if (dedicatedSlug && !activeTicket && !activeVNCTicket) {
+  if (dedicatedSlug && !activeTicket && !activeVNCTicket && !activeWebRDPTicket) {
     const sshCfgSnippet = `Host r-*.b1uegrey.xyz\n  ProxyCommand remote-agent ssh-proxy %h %p`;
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#090d16] p-4">
@@ -611,6 +666,16 @@ export default function App() {
           {dedicatedDevice && (
             <>
               <div className="grid grid-cols-2 gap-2.5">
+                {dedicatedDevice.has_rdp && (
+                  <button
+                    disabled={!dedicatedDevice.online}
+                    onClick={() => handleConnectWebRDP(dedicatedDevice, 3389)}
+                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                  >
+                    <Monitor className="w-4 h-4" />
+                    网页 RDP
+                  </button>
+                )}
                 {dedicatedDevice.has_vnc && (
                   <button
                     disabled={!dedicatedDevice.online}
@@ -753,6 +818,7 @@ export default function App() {
             onAddDevice={() => setPairOpen(true)}
             onConnect={(dev, mode) => openSessionInNewTab(dev, mode)}
             onConnectVNC={(dev, port) => openSessionInNewTab(dev, 'vnc', port || 5900)}
+            onConnectWebRDP={(dev, port) => openSessionInNewTab(dev, 'rdp', port || 3389)}
             onConnectRDP={(dev, port) => handleConnectRDP(dev, port || 3389)}
             onPushUpdate={handlePushUpdate}
             onOpenServices={(devId) => {
@@ -867,9 +933,30 @@ export default function App() {
         </Suspense>
       )}
 
+      {activeWebRDPTicket && (
+        <Suspense fallback={FullscreenFallback}>
+          <RemoteRDP
+            ticket={activeWebRDPTicket}
+            onChangePort={(port) => handleConnectWebRDP(activeWebRDPTicket.device, port)}
+            onExit={() => {
+              setActiveWebRDPTicket(null);
+            }}
+          />
+        </Suspense>
+      )}
+
       {activeRDPTicket && (
         <Suspense fallback={null}>
-          <NativeRDPModal ticket={activeRDPTicket} onClose={() => setActiveRDPTicket(null)} />
+          <NativeRDPModal
+            ticket={activeRDPTicket}
+            onOpenWebRDP={() => {
+              const dev = activeRDPTicket.device;
+              const p = activeRDPTicket.port;
+              setActiveRDPTicket(null);
+              openSessionInNewTab(dev, 'rdp', p);
+            }}
+            onClose={() => setActiveRDPTicket(null)}
+          />
         </Suspense>
       )}
 

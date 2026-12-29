@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS devices (
     has_ffmpeg INTEGER DEFAULT 0,
     vnc_creds_enc TEXT DEFAULT '',
     ssh_creds_enc TEXT DEFAULT '',
+    rdp_creds_enc TEXT DEFAULT '',
     screens_json TEXT DEFAULT '[]',
     agent_version TEXT DEFAULT '',
     last_seen_at INTEGER DEFAULT 0,

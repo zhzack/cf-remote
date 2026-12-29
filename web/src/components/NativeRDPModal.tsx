@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
-import { Monitor, Zap, Download, Copy, Check, X, Terminal } from 'lucide-react';
+import { Monitor, Zap, Download, Copy, Check, X, Terminal, Globe } from 'lucide-react';
 import { RDPTicketResponse } from '../types';
 
 interface Props {
   ticket: RDPTicketResponse;
+  onOpenWebRDP?: () => void;
   onClose: () => void;
 }
 
-export const NativeRDPModal: React.FC<Props> = ({ ticket, onClose }) => {
+export const NativeRDPModal: React.FC<Props> = ({ ticket, onOpenWebRDP, onClose }) => {
   const [copiedKey, setCopiedKey] = useState('');
 
   const copyText = async (key: string, text: string) => {
@@ -84,6 +85,15 @@ export const NativeRDPModal: React.FC<Props> = ({ ticket, onClose }) => {
             <Zap className="w-3.5 h-3.5" />
             立即拉起 Windows 原生 RDP (mstsc)
           </button>
+          {onOpenWebRDP && (
+            <button
+              onClick={onOpenWebRDP}
+              className="w-full py-2 rounded-xl bg-blue-600/20 hover:bg-blue-600/35 border border-blue-500/40 text-blue-200 text-xs font-medium inline-flex items-center justify-center gap-1.5 transition"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              不想用客户端？直接在浏览器打开「网页 RDP」
+            </button>
+          )}
         </div>
 
         {/* Download .rdp files (works on Mac Windows App / iPhone / Android / Windows without local agent) */}

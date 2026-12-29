@@ -121,6 +121,21 @@ export interface RDPTicketResponse {
   };
 }
 
+export interface WebRDPTicketResponse {
+  ws_url: string;
+  offer_url: string;
+  port: number;
+  ice_servers: RTCIceServer[];
+  device: {
+    id: string;
+    name: string;
+    slug?: string;
+    os: string;
+    arch: string;
+    hostname: string;
+  };
+}
+
 export interface RelayNodeItem {
   id: string;
   name: string;

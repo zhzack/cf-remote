@@ -471,6 +471,14 @@ EOF
 
 systemctl daemon-reload
 systemctl enable --now remote-relay
+
+# Optional: install stateless localhost-only guacd for Browser Web RDP
+if command -v apt-get >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq guacd libguac-client-rdp0 || true
+  mkdir -p /etc/guacamole
+  printf "[server]\nbind_host = 127.0.0.1\nbind_port = 4822\n" > /etc/guacamole/guacd.conf
+  systemctl enable --now guacd 2>/dev/null || true
+fi
 sleep 1
 echo "[cf-remote-relay] Health check:"
 curl -s http://127.0.0.1:8790/health

@@ -74,6 +74,7 @@ func main() {
 	frpPort := flag.Int("frp-port", envIntOrDefault("FRP_BIND_PORT", 7000), "Embedded native frps bind port (0 to disable)")
 	frpToken := flag.String("frp-token", envOrDefault("FRP_AUTH_TOKEN", ""), "Embedded native frps auth.token (must be explicitly set to enable frps)")
 	frpAdminPort := flag.Int("frp-admin-port", envIntOrDefault("FRP_ADMIN_PORT", 17500), "Embedded frps localhost-only internal API port")
+	guacdAddr := flag.String("guacd", envOrDefault("GUACD_ADDR", "127.0.0.1:4822"), "Local guacd address for Browser Web RDP")
 	flag.Parse()
 
 	if strings.TrimSpace(*publicIP) != "" {
@@ -164,6 +165,7 @@ func main() {
 			"turn_enabled":  *publicIP != "",
 			"frps_enabled":  frpsSrv != nil,
 			"frps_port":     *frpPort,
+			"guacd_enabled": isGuacdAvailable(*guacdAddr),
 			"cached_tag":    relCache.CachedTag(),
 			"cached_files":  relCache.ListFiles(),
 			"ts":            time.Now().UnixMilli(),
@@ -317,6 +319,17 @@ func main() {
 			return
 		}
 		handleSSHDeploy(hub, w, r)
+	})
+
+	// Browser Web RDP (Guacamole FreeRDP2 over 23ms direct WebRTC UDP or WSS fallback)
+	mux.HandleFunc("/internal/web-rdp/offer", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternalPost(w, r, 1<<20) {
+			return
+		}
+		handleWebRDPOffer(w, r, hub, *guacdAddr, *publicIP)
+	})
+	mux.HandleFunc("/ws/web-rdp", func(w http.ResponseWriter, r *http.Request) {
+		handleWebRDPWS(w, r, hub, *guacdAddr, *relaySecret)
 	})
 
 	// Agent WebSocket endpoint
