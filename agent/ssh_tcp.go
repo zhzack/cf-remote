@@ -22,10 +22,24 @@ var globalActiveSSHTCPCount atomic.Int32
 
 type sshTCPStream struct {
 	reqID     string
+	connMu    sync.Mutex
 	conn      net.Conn
 	outCh     chan []byte
 	closeCh   chan struct{}
 	closeOnce sync.Once
+}
+
+func (s *sshTCPStream) SetConn(c net.Conn) bool {
+	s.connMu.Lock()
+	defer s.connMu.Unlock()
+	select {
+	case <-s.closeCh:
+		_ = c.Close()
+		return false
+	default:
+		s.conn = c
+		return true
+	}
 }
 
 func (s *sshTCPStream) Enqueue(data []byte) bool {
@@ -47,8 +61,12 @@ func (s *sshTCPStream) Enqueue(data []byte) bool {
 func (s *sshTCPStream) Close() {
 	s.closeOnce.Do(func() {
 		close(s.closeCh)
-		if s.conn != nil {
-			_ = s.conn.Close()
+		s.connMu.Lock()
+		c := s.conn
+		s.conn = nil
+		s.connMu.Unlock()
+		if c != nil {
+			_ = c.Close()
 		}
 	})
 }
@@ -86,7 +104,8 @@ func (m *SSHTCPManager) removeStream(reqID string, target *sshTCPStream) bool {
 	return false
 }
 
-func (m *SSHTCPManager) openStream(reqID string, rawPayload json.RawMessage) {
+func (m *SSHTCPManager) dialAndPump(st *sshTCPStream, rawPayload json.RawMessage) {
+	reqID := st.reqID
 	var p struct {
 		Host string `json:"host"`
 		Port int    `json:"port"`
@@ -103,25 +122,14 @@ func (m *SSHTCPManager) openStream(reqID string, rawPayload json.RawMessage) {
 	c, err := net.DialTimeout("tcp", addr, 5*time.Second)
 	if err != nil {
 		log.Printf("[SSH-TCP] Dial local %s failed: %v", addr, err)
-		m.sendSig(SignalMessage{Type: "ssh_tcp_close", ReqID: reqID, Error: err.Error()})
+		if m.removeStream(reqID, st) {
+			m.sendSig(SignalMessage{Type: "ssh_tcp_close", ReqID: reqID, Error: err.Error()})
+		}
 		return
 	}
-
-	st := &sshTCPStream{
-		reqID:   reqID,
-		conn:    c,
-		outCh:   make(chan []byte, 128),
-		closeCh: make(chan struct{}),
+	if !st.SetConn(c) {
+		return
 	}
-
-	m.mu.Lock()
-	if old, exists := m.conns[reqID]; exists {
-		old.Close()
-	} else {
-		globalActiveSSHTCPCount.Add(1)
-	}
-	m.conns[reqID] = st
-	m.mu.Unlock()
 
 	// Dedicated writer goroutine (prevents slow local TCP writes from stalling Agent WS read loop)
 	go func() {
@@ -172,7 +180,22 @@ func (m *SSHTCPManager) openStream(reqID string, rawPayload json.RawMessage) {
 func (m *SSHTCPManager) HandleMessage(msg SignalMessage) {
 	switch msg.Type {
 	case "ssh_tcp_open":
-		go m.openStream(msg.ReqID, msg.Payload)
+		// Register stream synchronously BEFORE dialing so client-speaks-first protocols (RDP X.224, HTTP, etc.)
+		// never drop initial ssh_tcp_data frames arriving immediately behind ssh_tcp_open.
+		st := &sshTCPStream{
+			reqID:   msg.ReqID,
+			outCh:   make(chan []byte, 128),
+			closeCh: make(chan struct{}),
+		}
+		m.mu.Lock()
+		if old, exists := m.conns[msg.ReqID]; exists {
+			old.Close()
+		} else {
+			globalActiveSSHTCPCount.Add(1)
+		}
+		m.conns[msg.ReqID] = st
+		m.mu.Unlock()
+		go m.dialAndPump(st, msg.Payload)
 
 	case "ssh_tcp_data":
 		m.mu.Lock()

@@ -161,6 +161,10 @@ func openGuacdRDPSession(hub *Hub, guacdAddr string, p webRDPParams) (*guacdSess
 					return
 				}
 				defer hub.CloseSSHTCPStream(st.StreamID, p.DeviceID)
+				// RDP is client-speaks-first (X.224 Connection Request immediately on TCP connect).
+				// Give existing v0.5.3 agents a brief head start so ssh_tcp_open finishes dialing 127.0.0.1:3389
+				// before the first ssh_tcp_data frame arrives over the control channel.
+				time.Sleep(120 * time.Millisecond)
 				buf := make([]byte, 32768)
 				for {
 					n, rErr := c.Read(buf)
