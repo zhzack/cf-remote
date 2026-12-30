@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 )
 
-var AgentVersion = "0.5.3"
+var AgentVersion = "0.6.0"
 
 type SignalMessage struct {
 	Type      string          `json:"type"`
@@ -73,30 +73,36 @@ type SysInfo struct {
 }
 
 type ControlMessage struct {
-	T       string   `json:"t,omitempty"`
-	Type    string   `json:"type,omitempty"`
-	Mode    string   `json:"mode,omitempty"`
-	FPS     int      `json:"fps,omitempty"`
-	Quality int      `json:"quality,omitempty"`
-	Scale   float64  `json:"scale,omitempty"`
-	Display *int     `json:"display,omitempty"`
-	Enabled *bool    `json:"enabled,omitempty"`
-	Paused  *bool    `json:"paused,omitempty"`
-	X       float64  `json:"x,omitempty"`
-	Y       float64  `json:"y,omitempty"`
-	Btn     string   `json:"btn,omitempty"`
-	Down    bool     `json:"down,omitempty"`
-	DX      int      `json:"dx,omitempty"`
-	DY      int      `json:"dy,omitempty"`
-	Code    string   `json:"code,omitempty"`
-	Key     string   `json:"key,omitempty"`
-	Ctrl    bool     `json:"ctrl,omitempty"`
-	Alt     bool     `json:"alt,omitempty"`
-	Shift   bool     `json:"shift,omitempty"`
-	Meta    bool     `json:"meta,omitempty"`
-	Keys    []string `json:"keys,omitempty"`
-	Text    string   `json:"text,omitempty"`
-	TS      int64    `json:"ts,omitempty"`
+	T         string   `json:"t,omitempty"`
+	Type      string   `json:"type,omitempty"`
+	Mode      string   `json:"mode,omitempty"`
+	Codec     string   `json:"codec,omitempty"`
+	FPS       int      `json:"fps,omitempty"`
+	Quality   int      `json:"quality,omitempty"`
+	Scale     float64  `json:"scale,omitempty"`
+	IdleSave  *bool    `json:"idle_save,omitempty"`
+	TextSharp *bool    `json:"text_sharp,omitempty"`
+	Display   *int     `json:"display,omitempty"`
+	Enabled   *bool    `json:"enabled,omitempty"`
+	Paused    *bool    `json:"paused,omitempty"`
+	Width     int      `json:"width,omitempty"`
+	Height    int      `json:"height,omitempty"`
+	Restore   bool     `json:"restore,omitempty"`
+	X         float64  `json:"x,omitempty"`
+	Y         float64  `json:"y,omitempty"`
+	Btn       string   `json:"btn,omitempty"`
+	Down      bool     `json:"down,omitempty"`
+	DX        int      `json:"dx,omitempty"`
+	DY        int      `json:"dy,omitempty"`
+	Code      string   `json:"code,omitempty"`
+	Key       string   `json:"key,omitempty"`
+	Ctrl      bool     `json:"ctrl,omitempty"`
+	Alt       bool     `json:"alt,omitempty"`
+	Shift     bool     `json:"shift,omitempty"`
+	Meta      bool     `json:"meta,omitempty"`
+	Keys      []string `json:"keys,omitempty"`
+	Text      string   `json:"text,omitempty"`
+	TS        int64    `json:"ts,omitempty"`
 }
 
 type TerminalMessage struct {
@@ -115,18 +121,22 @@ type TerminalMessage struct {
 }
 
 type VideoConfig struct {
-	Mode    string  `json:"mode"`
-	FPS     int     `json:"fps"`
-	Quality int     `json:"quality"`
-	Scale   float64 `json:"scale"`
-	Display int     `json:"display"`
-	Enabled bool    `json:"enabled"`
-	Paused  bool    `json:"paused"`
+	Mode      string  `json:"mode"`
+	Codec     string  `json:"codec,omitempty"`
+	FPS       int     `json:"fps"`
+	Quality   int     `json:"quality"`
+	Scale     float64 `json:"scale"`
+	Display   int     `json:"display"`
+	Enabled   bool    `json:"enabled"`
+	Paused    bool    `json:"paused"`
+	IdleSave  bool    `json:"idle_save,omitempty"`
+	TextSharp bool    `json:"text_sharp,omitempty"`
 }
 
 func DefaultVideoConfig() VideoConfig {
 	return VideoConfig{
 		Mode:    "auto",
+		Codec:   "auto",
 		FPS:     15,
 		Quality: 60,
 		Scale:   0.75,

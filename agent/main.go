@@ -184,6 +184,10 @@ func dialRelayURL(wsBase, token string, directNoProxy bool, tlsPin string) (*web
 }
 
 func runAgentLoop(cfg *AgentConfig, stopCh <-chan struct{}) {
+	defer func() {
+		CleanupPrivacyMode()
+		_, _ = RestorePhysicalDisplayMode()
+	}()
 	HideDetachedConsole()
 	SetOTABusyChecker(func() bool {
 		return globalActivePeerSessions.Load() > 0 || globalActiveSSHTCPCount.Load() > 0
@@ -503,6 +507,31 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "install-system-service":
+			fs := flag.NewFlagSet("install-system-service", flag.ExitOnError)
+			cfgPath := fs.String("config", defaultConfigPath(), "Agent config path")
+			_ = fs.Parse(os.Args[2:])
+			if err := InstallSystemService(*cfgPath); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		case "uninstall-system-service":
+			if err := UninstallSystemService(); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			return
+		case "service-run":
+			fs := flag.NewFlagSet("service-run", flag.ExitOnError)
+			cfgPath := fs.String("config", defaultConfigPath(), "Agent config path")
+			_ = fs.Parse(os.Args[2:])
+			SetActiveConfigPath(*cfgPath)
+			if err := RunWindowsSystemService(*cfgPath); err != nil {
+				fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+				os.Exit(1)
+			}
+			return
 		case "ssh-proxy":
 			fs := flag.NewFlagSet("ssh-proxy", flag.ExitOnError)
 			ctrl := fs.String("control", "", "Control server URL")
@@ -574,6 +603,13 @@ func main() {
 
 	SetActiveConfigPath(*configPath)
 
+	if IsRunningAsWindowsService() {
+		if err := RunWindowsSystemService(*configPath); err != nil {
+			log.Fatalf("[Service] %v", err)
+		}
+		return
+	}
+
 	if *showInfo {
 		b, _ := json.MarshalIndent(CollectSysInfo(), "", "  ")
 		fmt.Println(string(b))
@@ -607,6 +643,11 @@ func main() {
 		<-sigCh
 		log.Printf("[Agent] Shutting down...")
 		close(stopCh)
+	}()
+
+	defer func() {
+		CleanupPrivacyMode()
+		_, _ = RestorePhysicalDisplayMode()
 	}()
 
 	runAgentLoop(cfg, stopCh)

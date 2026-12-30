@@ -24,15 +24,21 @@ import {
   MousePointer2,
   Video,
   VideoOff,
+  FolderOpen,
+  EyeOff,
+  Shield,
+  Upload,
 } from 'lucide-react';
 import { ConnectTicketResponse, ScreenDesc } from '../types';
 import {
   AudioMode,
   ConnectionRoute,
+  FileTransferProgress,
   RemoteRTCClient,
   VideoQualityPreset,
   VideoStats,
 } from '../lib/rtcClient';
+import { FileManagerDrawer } from './FileManagerDrawer';
 import {
   ReleaseHotkey,
   PRESET_RELEASE_HOTKEYS,
@@ -61,6 +67,55 @@ const AUDIO_MODE_LABELS: Record<AudioMode, string> = {
   mic: '远端麦克风',
   both: '系统+麦',
 };
+
+const VALID_CSS_CURSORS = new Set([
+  'default',
+  'auto',
+  'none',
+  'pointer',
+  'text',
+  'vertical-text',
+  'move',
+  'wait',
+  'progress',
+  'crosshair',
+  'not-allowed',
+  'no-drop',
+  'ns-resize',
+  'ew-resize',
+  'nesw-resize',
+  'nwse-resize',
+  'n-resize',
+  's-resize',
+  'e-resize',
+  'w-resize',
+  'ne-resize',
+  'nw-resize',
+  'se-resize',
+  'sw-resize',
+  'col-resize',
+  'row-resize',
+  'all-scroll',
+  'grab',
+  'grabbing',
+  'help',
+  'copy',
+  'alias',
+  'cell',
+  'context-menu',
+  'zoom-in',
+  'zoom-out',
+]);
+
+function normalizeCursorShape(shape: string): string {
+  const s = (shape || 'default').trim().toLowerCase();
+  return VALID_CSS_CURSORS.has(s) ? s : 'default';
+}
+
+interface DesktopUploadItem extends FileTransferProgress {
+  status: 'active' | 'done' | 'error';
+  error?: string;
+}
 
 export const RemoteDesktop: React.FC<Props> = ({
   ticket,
@@ -116,6 +171,9 @@ export const RemoteDesktop: React.FC<Props> = ({
           fps: cfg.fps,
           quality: cfg.quality,
           scale: cfg.scale,
+          codec: cfg.codec || 'auto',
+          idle_save: cfg.idle_save,
+          text_sharp: cfg.text_sharp,
           displayFit: fit,
         })
       );
@@ -171,7 +229,28 @@ export const RemoteDesktop: React.FC<Props> = ({
     display: initialDisplay,
     enabled: ticket.mode === 'full' && !initialInputOnly,
     paused: Boolean(initialInputOnly),
+    codec: 'auto',
+    idle_save: true,
+    text_sharp: false,
   });
+
+  // Pro Features state: File Manager, Desktop Drag-Drop Uploads, Remote Cursor, Privacy Mode, Windows Display Mode
+  const [showFileManager, setShowFileManager] = useState<boolean>(false);
+  const showFileManagerRef = useRef<boolean>(false);
+  showFileManagerRef.current = showFileManager;
+  const [filesReady, setFilesReady] = useState<boolean>(false);
+  const [desktopDragOver, setDesktopDragOver] = useState<boolean>(false);
+  const desktopDragDepthRef = useRef<number>(0);
+  const [desktopUploads, setDesktopUploads] = useState<DesktopUploadItem[]>([]);
+  const [remoteCursor, setRemoteCursor] = useState<string>('default');
+
+  const [privacyEnabled, setPrivacyEnabled] = useState<boolean>(false);
+  const privacyEnabledRef = useRef<boolean>(false);
+  privacyEnabledRef.current = privacyEnabled;
+  const [privacyStatusMsg, setPrivacyStatusMsg] = useState<string>('');
+  const [privacyError, setPrivacyError] = useState<boolean>(false);
+
+  const [displayModeStatus, setDisplayModeStatus] = useState<{ text: string; isError: boolean } | null>(null);
   const videoPresetRef = useRef<VideoQualityPreset>(videoPreset);
   videoPresetRef.current = videoPreset;
   const activeNetKindRef = useRef<'lan' | 'wan' | null>(null);
@@ -353,6 +432,14 @@ export const RemoteDesktop: React.FC<Props> = ({
         return;
       }
 
+      if (showFileManagerRef.current) {
+        if (e.code === 'Escape' && !isTypingField(e.target) && !isTypingField(document.activeElement)) {
+          e.preventDefault();
+          setShowFileManager(false);
+        }
+        return;
+      }
+
       if (!controlCapturedRef.current || activeViewRef.current === 'terminal') return;
       if (isTypingField(e.target) || isTypingField(document.activeElement)) return;
 
@@ -376,6 +463,7 @@ export const RemoteDesktop: React.FC<Props> = ({
         e.stopPropagation();
         return;
       }
+      if (showFileManagerRef.current) return;
       if (!controlCapturedRef.current || activeViewRef.current === 'terminal') return;
       if (isTypingField(e.target) || isTypingField(document.activeElement)) return;
 
@@ -590,13 +678,38 @@ export const RemoteDesktop: React.FC<Props> = ({
                   fps: saved.fps || (netKind === 'lan' ? 60 : 24),
                   quality: saved.quality || (netKind === 'lan' ? 85 : 65),
                   scale: saved.scale || (netKind === 'lan' ? 0.85 : defaultWanScale),
+                  codec: saved.codec || cur.codec || 'auto',
+                  idle_save: saved.idle_save !== undefined ? Boolean(saved.idle_save) : netKind === 'wan',
+                  text_sharp: saved.text_sharp !== undefined ? Boolean(saved.text_sharp) : Boolean(cur.text_sharp),
                   display: cur.display,
                   enabled: !paused,
                   paused,
                 }
               : netKind === 'lan'
-              ? { ...cur, fps: 60, quality: 85, scale: 0.85, display: cur.display, enabled: !paused, paused }
-              : { ...cur, fps: 24, quality: 65, scale: defaultWanScale, display: cur.display, enabled: !paused, paused };
+              ? {
+                  ...cur,
+                  fps: 60,
+                  quality: 85,
+                  scale: 0.85,
+                  codec: cur.codec || 'auto',
+                  idle_save: false,
+                  text_sharp: Boolean(cur.text_sharp),
+                  display: cur.display,
+                  enabled: !paused,
+                  paused,
+                }
+              : {
+                  ...cur,
+                  fps: 24,
+                  quality: 65,
+                  scale: defaultWanScale,
+                  codec: cur.codec || 'auto',
+                  idle_save: true,
+                  text_sharp: Boolean(cur.text_sharp),
+                  display: cur.display,
+                  enabled: !paused,
+                  paused,
+                };
             abrCeilingRef.current = { scale: applied.scale, fps: applied.fps, quality: applied.quality };
             if (saved?.displayFit) {
               setDisplayFit(saved.displayFit);
@@ -678,6 +791,40 @@ export const RemoteDesktop: React.FC<Props> = ({
         bitmap.close();
       },
       onVideoStats: (s) => setStats(s),
+      onCursorShape: (shape) => setRemoteCursor(normalizeCursorShape(shape)),
+      onPrivacyStatus: (enabled, mode, error) => {
+        setPrivacyEnabled(Boolean(enabled));
+        if (error) {
+          setPrivacyError(true);
+          setPrivacyStatusMsg(error);
+        } else {
+          setPrivacyError(false);
+          if (enabled) {
+            setPrivacyStatusMsg(mode ? `防窥已启用 (${mode})` : '远端屏幕防窥已启用');
+          } else {
+            setPrivacyStatusMsg('已关闭防窥模式');
+          }
+        }
+      },
+      onDisplayModeStatus: (width, height, restored, error) => {
+        if (error) {
+          setDisplayModeStatus({ text: `切换失败: ${error}`, isError: true });
+        } else if (restored) {
+          setDisplayModeStatus({
+            text: width && height ? `已恢复原生分辨率 (${width}×${height})` : '已恢复原生分辨率',
+            isError: false,
+          });
+        } else {
+          setDisplayModeStatus({
+            text:
+              width && height
+                ? `已临时切换为 ${width}×${height}（断开自动恢复）`
+                : '当前已是原生分辨率，无需恢复',
+            isError: false,
+          });
+        }
+      },
+      onFilesReady: (ready) => setFilesReady(ready),
       onTerminalData: (bytes) => termWriterRef.current?.(bytes),
       onTerminalExit: (code) => {
         const msg = new TextEncoder().encode(`\r\n\x1b[33m[终端已退出, code=${code}]\x1b[0m\r\n`);
@@ -759,6 +906,89 @@ export const RemoteDesktop: React.FC<Props> = ({
     setDisplayFit(nextFit);
     if (activeNetKindRef.current) {
       saveProfile(activeNetKindRef.current, videoPresetRef.current, nextFit);
+    }
+  };
+
+  const togglePrivacyMode = (force?: boolean) => {
+    const next = force !== undefined ? force : !privacyEnabledRef.current;
+    setPrivacyError(false);
+    setPrivacyStatusMsg(next ? '正在开启远端黑屏防窥...' : '正在关闭防窥模式...');
+    clientRef.current?.sendPrivacyMode(next);
+  };
+
+  const requestDisplayMode = (opts: { display?: number; width?: number; height?: number; restore?: boolean }) => {
+    setDisplayModeStatus({
+      text: opts.restore ? '正在恢复远端原生分辨率...' : `正在切换远端分辨率为 ${opts.width}×${opts.height}...`,
+      isError: false,
+    });
+    clientRef.current?.sendDisplayMode(opts);
+  };
+
+  const upsertDesktopUpload = (item: DesktopUploadItem) => {
+    setDesktopUploads((prev) => {
+      const idx = prev.findIndex((u) => u.reqId === item.reqId);
+      if (idx === -1) return [item, ...prev].slice(0, 6);
+      const next = [...prev];
+      next[idx] = item;
+      return next;
+    });
+  };
+
+  const removeDesktopUpload = (reqId: string) => {
+    setDesktopUploads((prev) => prev.filter((u) => u.reqId !== reqId));
+  };
+
+  const uploadDroppedToDesktop = async (files: FileList) => {
+    const client = clientRef.current;
+    if (!client || !client.isFilesReady()) {
+      setErrorMsg('P2P 文件通道尚未就绪，无法上传到远端桌面');
+      window.setTimeout(() => setErrorMsg(''), 3500);
+      return;
+    }
+    const list = Array.from(files);
+    for (const file of list) {
+      const tempId = `drop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      let activeId = tempId;
+      upsertDesktopUpload({
+        reqId: tempId,
+        direction: 'upload',
+        name: file.name,
+        doneBytes: 0,
+        totalBytes: file.size,
+        speedMBps: 0,
+        status: 'active',
+      });
+      try {
+        await client.uploadFile(file, '__DESKTOP__', (p) => {
+          if (activeId !== p.reqId) {
+            removeDesktopUpload(activeId);
+            activeId = p.reqId;
+          }
+          upsertDesktopUpload({ ...p, status: 'active' });
+        });
+        upsertDesktopUpload({
+          reqId: activeId,
+          direction: 'upload',
+          name: file.name,
+          doneBytes: file.size,
+          totalBytes: file.size,
+          speedMBps: 0,
+          status: 'done',
+        });
+        window.setTimeout(() => removeDesktopUpload(activeId), 4200);
+      } catch (err: any) {
+        upsertDesktopUpload({
+          reqId: activeId,
+          direction: 'upload',
+          name: file.name,
+          doneBytes: 0,
+          totalBytes: file.size,
+          speedMBps: 0,
+          status: 'error',
+          error: err?.message || '上传失败',
+        });
+        window.setTimeout(() => removeDesktopUpload(activeId), 6000);
+      }
     }
   };
 
@@ -1454,6 +1684,43 @@ export const RemoteDesktop: React.FC<Props> = ({
             </button>
           )}
 
+          {/* File Manager Drawer Toggle */}
+          <button
+            onClick={() => {
+              closeAllPopovers();
+              setShowFileManager((v) => !v);
+            }}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+              showFileManager
+                ? 'border-sky-500/60 bg-sky-600 text-white shadow-sm'
+                : 'border-slate-700/80 bg-slate-800 hover:bg-slate-700 text-slate-200'
+            }`}
+            title="打开远端文件管理（浏览、双向传输、拖拽上传）"
+          >
+            <FolderOpen className={`w-3.5 h-3.5 ${showFileManager ? 'text-white' : 'text-sky-400'}`} />
+            <span>文件</span>
+          </button>
+
+          {/* Privacy Mode (Remote Black Screen) Toggle */}
+          {activeView !== 'terminal' && (
+            <button
+              onClick={() => togglePrivacyMode()}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+                privacyEnabled
+                  ? 'border-amber-400/60 bg-amber-500/20 text-amber-200 hover:bg-amber-500/30 shadow-sm'
+                  : 'border-slate-700/80 bg-slate-800 hover:bg-slate-700 text-slate-300'
+              }`}
+              title={privacyEnabled ? '点击关闭远端黑屏防窥模式' : '开启远端黑屏防窥模式（防止现场旁人偷窥）'}
+            >
+              {privacyEnabled ? (
+                <Shield className="w-3.5 h-3.5 text-amber-300" />
+              ) : (
+                <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+              )}
+              <span>隐私防窥</span>
+            </button>
+          )}
+
           {/* Capture / Release Control button (Ctrl+Alt+Q) */}
           {activeView !== 'terminal' && (
             <button
@@ -1837,7 +2104,7 @@ export const RemoteDesktop: React.FC<Props> = ({
 
       {/* Popover: Fine-grained Quality, FPS, Scale & Multi-Monitor */}
       {showSettings && (
-        <div className="absolute right-3 top-12 z-50 w-80 max-w-[94vw] rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3.5 text-xs">
+        <div className="absolute right-3 top-12 z-50 w-80 max-w-[94vw] max-h-[82vh] overflow-y-auto rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3.5 text-xs">
           <div className="flex items-center justify-between font-medium text-slate-100">
             <div className="flex items-center gap-1.5">
               <span>画质、帧率与多屏控制</span>
@@ -2078,7 +2345,131 @@ export const RemoteDesktop: React.FC<Props> = ({
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">编码引擎</label>
+            <label className="block text-slate-400 mb-1">视频编码器</label>
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'auto', label: '自动' },
+                  { id: 'h264', label: 'H.264' },
+                  { id: 'av1', label: 'AV1 (省流35%)' },
+                ] as const
+              ).map((c) => (
+                <button
+                  key={c.id}
+                  onClick={() => applyVideoPreset({ codec: c.id })}
+                  className={`py-1.5 px-1 rounded-lg border text-[11px] font-medium transition ${
+                    (videoPreset.codec || 'auto') === c.id
+                      ? c.id === 'av1'
+                        ? 'bg-indigo-600 border-indigo-500 text-white'
+                        : 'bg-sky-600 border-sky-500 text-white'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                  }`}
+                >
+                  {c.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="flex items-center justify-between rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-300 cursor-pointer">
+              <span>静止画面智能省流 (VBR)</span>
+              <input
+                type="checkbox"
+                checked={Boolean(videoPreset.idle_save)}
+                onChange={(e) => applyVideoPreset({ idle_save: e.target.checked })}
+              />
+            </label>
+            <label className="flex items-center justify-between rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-300 cursor-pointer">
+              <span>清晰文字模式 (高码锐化)</span>
+              <input
+                type="checkbox"
+                checked={Boolean(videoPreset.text_sharp)}
+                onChange={(e) => applyVideoPreset({ text_sharp: e.target.checked })}
+              />
+            </label>
+          </div>
+
+          {/* Privacy Mode control inside Settings */}
+          <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 font-medium">
+                <EyeOff className="w-3.5 h-3.5 text-amber-400" />
+                远端黑屏防窥模式
+              </span>
+              <button
+                type="button"
+                onClick={() => togglePrivacyMode()}
+                className={`px-2.5 py-1 rounded-md text-[11px] font-medium border transition ${
+                  privacyEnabled
+                    ? 'bg-amber-500/20 border-amber-400/60 text-amber-200 hover:bg-amber-500/30'
+                    : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                }`}
+              >
+                {privacyEnabled ? '已开启 · 关闭' : '开启防窥'}
+              </button>
+            </div>
+            {privacyStatusMsg && (
+              <div
+                className={`text-[10px] ${
+                  privacyError ? 'text-rose-300' : privacyEnabled ? 'text-amber-300/90' : 'text-slate-400'
+                }`}
+              >
+                {privacyStatusMsg}
+              </div>
+            )}
+          </div>
+
+          {/* Windows Temporary Physical Resolution Switching */}
+          {(ticket.device.os || '').toLowerCase() === 'windows' && (
+            <div className="rounded-lg border border-sky-500/25 bg-sky-500/[0.05] p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium text-sky-200">Windows 临时物理分辨率切换</span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    requestDisplayMode({ display: videoPreset.display, width: 1920, height: 1080 })
+                  }
+                  className="py-1.5 px-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-sky-600 hover:border-sky-500 text-slate-200 hover:text-white text-[11px] font-medium transition"
+                >
+                  系统 1080p
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    requestDisplayMode({ display: videoPreset.display, width: 1280, height: 720 })
+                  }
+                  className="py-1.5 px-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-sky-600 hover:border-sky-500 text-slate-200 hover:text-white text-[11px] font-medium transition"
+                >
+                  系统 720p
+                </button>
+                <button
+                  type="button"
+                  onClick={() => requestDisplayMode({ display: videoPreset.display, restore: true })}
+                  className="py-1.5 px-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-600 text-emerald-200 hover:text-white text-[11px] font-medium transition"
+                >
+                  恢复原生 4K
+                </button>
+              </div>
+              <div className="text-[10px] text-slate-400">断开会话后自动恢复原分辨率</div>
+              {displayModeStatus && (
+                <div
+                  className={`rounded-md border px-2 py-1 text-[10px] ${
+                    displayModeStatus.isError
+                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+                      : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                  }`}
+                >
+                  {displayModeStatus.text}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div>
+            <label className="block text-slate-400 mb-1">传输通道模式</label>
             <div className="grid grid-cols-3 gap-1.5">
               {(['auto', 'h264', 'jpeg'] as const).map((m) => (
                 <button
@@ -2099,7 +2490,117 @@ export const RemoteDesktop: React.FC<Props> = ({
       )}
 
       {/* Main workspace */}
-      <div className="flex-1 min-h-0 min-w-0 flex flex-col md:flex-row relative overflow-hidden">
+      <div
+        onDragEnter={(e) => {
+          if (activeView === 'terminal' || showFileManager) return;
+          if (e.dataTransfer?.types?.includes('Files')) {
+            e.preventDefault();
+            desktopDragDepthRef.current += 1;
+            setDesktopDragOver(true);
+          }
+        }}
+        onDragOver={(e) => {
+          if (activeView === 'terminal' || showFileManager) return;
+          if (e.dataTransfer?.types?.includes('Files')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDragLeave={(e) => {
+          if (activeView === 'terminal' || showFileManager) return;
+          e.preventDefault();
+          desktopDragDepthRef.current = Math.max(0, desktopDragDepthRef.current - 1);
+          if (desktopDragDepthRef.current === 0) setDesktopDragOver(false);
+        }}
+        onDrop={(e) => {
+          if (activeView === 'terminal' || showFileManager) return;
+          e.preventDefault();
+          desktopDragDepthRef.current = 0;
+          setDesktopDragOver(false);
+          if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+            uploadDroppedToDesktop(e.dataTransfer.files);
+          }
+        }}
+        className="flex-1 min-h-0 min-w-0 flex flex-col md:flex-row relative overflow-hidden"
+      >
+        {/* Full-viewport Drag & Drop Upload Overlay */}
+        {desktopDragOver && !showFileManager && activeView !== 'terminal' && (
+          <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-sky-400 bg-[#090d16]/85 backdrop-blur-md flex flex-col items-center justify-center gap-3 shadow-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
+              <Upload className="w-7 h-7" />
+            </div>
+            <div className="text-base font-semibold text-white">松开鼠标即可上传到远端桌面</div>
+            <div className="text-xs text-sky-300/80">通过 WebRTC P2P 文件通道加密直传至远端桌面目录</div>
+          </div>
+        )}
+
+        {/* Active Privacy Mode Floating Indicator Badge */}
+        {privacyEnabled && activeView !== 'terminal' && (
+          <div className="absolute top-3 left-3 z-30 inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-[#1a1308]/90 px-3 py-1.5 text-[11px] text-amber-200 shadow-xl backdrop-blur">
+            <Shield className="w-3.5 h-3.5 text-amber-400" />
+            <span className="font-medium">隐私防窥已开启 · 远端黑屏保护中</span>
+            <button
+              type="button"
+              onClick={() => togglePrivacyMode(false)}
+              className="px-1.5 py-0.5 rounded-full bg-amber-500/25 hover:bg-amber-500/40 text-amber-100 text-[10px] transition"
+            >
+              关闭
+            </button>
+          </div>
+        )}
+
+        {/* Floating Desktop Drag-Drop Upload Progress Pill(s) */}
+        {desktopUploads.length > 0 && (
+          <div className="fixed bottom-4 right-4 z-40 w-72 max-w-[90vw] space-y-2 pointer-events-auto">
+            {desktopUploads.map((up) => {
+              const pct =
+                up.status === 'done'
+                  ? 100
+                  : up.totalBytes > 0
+                  ? Math.min(100, Math.round((up.doneBytes / up.totalBytes) * 100))
+                  : 0;
+              return (
+                <div
+                  key={up.reqId}
+                  className="rounded-xl border border-slate-700/80 bg-[#0f1624]/95 backdrop-blur-md px-3 py-2.5 shadow-2xl space-y-1.5 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 min-w-0 text-slate-100 font-medium">
+                      <Upload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span className="truncate" title={up.name}>
+                        {up.name}
+                      </span>
+                    </span>
+                    <span className="font-mono text-[10px] shrink-0">
+                      {up.status === 'active' && (
+                        <span className="text-sky-300">
+                          {up.speedMBps.toFixed(2)} MB/s · {pct}%
+                        </span>
+                      )}
+                      {up.status === 'done' && <span className="text-emerald-400">已传至桌面</span>}
+                      {up.status === 'error' && <span className="text-rose-400">失败</span>}
+                    </span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                    <div
+                      style={{ width: `${pct}%` }}
+                      className={`h-full rounded-full transition-all duration-150 ${
+                        up.status === 'error'
+                          ? 'bg-rose-500'
+                          : up.status === 'done'
+                          ? 'bg-emerald-500'
+                          : 'bg-sky-500'
+                      }`}
+                    />
+                  </div>
+                  {up.status === 'error' && up.error && (
+                    <div className="text-[10px] text-rose-300 truncate">{up.error}</div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
         {errorMsg && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-xl border border-rose-500/50 bg-rose-950/90 px-4 py-2 text-xs text-rose-200 shadow-lg">
             {errorMsg}
@@ -2174,6 +2675,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             onTouchStart={inputOnly ? undefined : handleTouchStart}
             onTouchMove={inputOnly ? undefined : handleTouchMove}
             onTouchEnd={inputOnly ? undefined : handleTouchEnd}
+            style={{ cursor: controlCaptured && !inputOnly ? remoteCursor : 'default' }}
             className={`${
               activeView === 'split'
                 ? 'flex-1 md:w-3/5 min-w-0 min-h-0 border-b md:border-b-0 md:border-r border-slate-800'
@@ -2182,7 +2684,7 @@ export const RemoteDesktop: React.FC<Props> = ({
               !inputOnly && displayFit === 'actual'
                 ? 'items-start justify-start overflow-auto'
                 : 'items-center justify-center overflow-hidden'
-            } bg-black outline-none touch-none cursor-default`}
+            } bg-black outline-none touch-none`}
           >
             {!isConnected && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 z-20 gap-3">
@@ -2571,6 +3073,15 @@ export const RemoteDesktop: React.FC<Props> = ({
           </div>
         </div>
       )}
+      {/* Slide-over Remote File Manager Drawer */}
+      <FileManagerDrawer
+        open={showFileManager}
+        onClose={() => setShowFileManager(false)}
+        client={rtcClient}
+        filesReady={filesReady}
+        deviceName={ticket.device.name}
+        isWindowsHint={(ticket.device.os || '').toLowerCase() === 'windows'}
+      />
     </div>
   );
 };

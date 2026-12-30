@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -67,15 +68,17 @@ type VideoStreamer struct {
 	cancel       context.CancelFunc
 	doneCh       chan struct{}
 	videoTrack   *webrtc.TrackLocalStaticSample
+	av1Track     *webrtc.TrackLocalStaticSample
 	videoDC      *webrtc.DataChannel
 	sendCtrlJSON func(v interface{})
 	frameID      atomic.Uint32
 }
 
-func NewVideoStreamer(track *webrtc.TrackLocalStaticSample, sendCtrl func(v interface{})) *VideoStreamer {
+func NewVideoStreamer(track, av1Track *webrtc.TrackLocalStaticSample, sendCtrl func(v interface{})) *VideoStreamer {
 	return &VideoStreamer{
 		cfg:          DefaultVideoConfig(),
 		videoTrack:   track,
+		av1Track:     av1Track,
 		sendCtrlJSON: sendCtrl,
 	}
 }
@@ -116,6 +119,10 @@ func (vs *VideoStreamer) ApplyConfig(cfg VideoConfig) {
 	}
 	if cfg.Mode == "" {
 		cfg.Mode = "auto"
+	}
+	cfg.Codec = strings.ToLower(strings.TrimSpace(cfg.Codec))
+	if cfg.Codec != "av1" && cfg.Codec != "h264" {
+		cfg.Codec = "auto"
 	}
 
 	vs.mu.Lock()
@@ -202,14 +209,32 @@ func (vs *VideoStreamer) run(ctx context.Context, cfg VideoConfig) {
 	}
 	sc := screens[cfg.Display]
 
+	// Hardware AV1 path when explicitly requested (codec == "av1") and AV1 track + HW encoder are available.
+	// Falls back cleanly to H.264 if hardware AV1 is unavailable or errors out.
+	if cfg.Codec == "av1" && (cfg.Mode == "h264" || cfg.Mode == "auto") && HasFFmpeg() && vs.av1Track != nil {
+		ffmpegBin := ResolveFFmpegPath()
+		av1Enc, vaapiDev := detectHWAV1Encoder(ffmpegBin)
+		if av1Enc != "" {
+			log.Printf("[Video] Starting AV1 (%s) stream display=%d (%dx%d) fps=%d scale=%.2f idle_save=%v text_sharp=%v",
+				av1Enc, cfg.Display, sc.Width, sc.Height, cfg.FPS, cfg.Scale, cfg.IdleSave, cfg.TextSharp)
+			if err := vs.runFFmpegAV1(ctx, sc, cfg, av1Enc, vaapiDev); err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
+				log.Printf("[Video] AV1 (%s) stream exited (%v), falling back to H.264", av1Enc, err)
+			} else {
+				return
+			}
+		} else {
+			log.Printf("[Video] Hardware AV1 unavailable on %s, falling back to H.264", runtime.GOOS)
+		}
+	}
+
 	// Use bundled/system ffmpeg H.264 on ALL desktop platforms:
 	// - Windows: DXGI ddagrab + NVENC/AMF/QSV/libx264
 	// - macOS:   ScreenCaptureKit (cf-mac-capture) or screencapture pipe + Apple VideoToolbox HW H.264 (zero Microphone/Camera popups!)
 	// - Linux:   x11grab + libx264
 	useH264 := (cfg.Mode == "h264" || cfg.Mode == "auto") && (HasFFmpeg() || (runtime.GOOS == "darwin" && resolveMacCaptureHelper() != "")) && vs.videoTrack != nil
 	if useH264 {
-		log.Printf("[Video] Starting H.264 stream display=%d (%dx%d) fps=%d scale=%.2f",
-			cfg.Display, sc.Width, sc.Height, cfg.FPS, cfg.Scale)
+		log.Printf("[Video] Starting H.264 stream display=%d (%dx%d) fps=%d scale=%.2f idle_save=%v text_sharp=%v",
+			cfg.Display, sc.Width, sc.Height, cfg.FPS, cfg.Scale, cfg.IdleSave, cfg.TextSharp)
 		if err := vs.runFFmpegH264(ctx, sc, cfg, false); err != nil && ctx.Err() == nil && !errors.Is(err, context.Canceled) {
 			if runtime.GOOS == "linux" {
 				log.Printf("[Video] Linux H.264 HW attempt exited (%v), retrying with libx264 software encoder", err)
@@ -605,8 +630,341 @@ func computeH264BitrateKbps(quality, fps, outW, outH int) int {
 	return kbps
 }
 
+type hwAV1Caps struct {
+	once        sync.Once
+	encoder     string // Windows: "av1_amf", "av1_nvenc", "av1_qsv"; Linux: "av1_nvenc", "av1_vaapi"
+	vaapiDevice string
+}
+
+var av1Caps hwAV1Caps
+
+func detectHWAV1Encoder(ffmpegBin string) (string, string) {
+	av1Caps.once.Do(func() {
+		if ffmpegBin == "" {
+			return
+		}
+		switch runtime.GOOS {
+		case "windows":
+			for _, enc := range []struct {
+				name string
+				args []string
+			}{
+				{"av1_amf", []string{"-usage", "lowlatency", "-quality", "speed"}},
+				{"av1_nvenc", []string{"-preset", "p1", "-tune", "ull"}},
+				{"av1_qsv", []string{"-preset", "veryfast"}},
+			} {
+				probeArgs := append([]string{
+					"-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
+					"-frames:v", "1", "-pix_fmt", "yuv420p", "-c:v", enc.name,
+				}, enc.args...)
+				probeArgs = append(probeArgs, "-f", "ivf", "-")
+				pCtx, pCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				pCmd := exec.CommandContext(pCtx, ffmpegBin, probeArgs...)
+				setHiddenProcAttr(pCmd)
+				out, err := pCmd.Output()
+				pCancel()
+				if err == nil && len(out) > 32 && string(out[:4]) == "DKIF" {
+					av1Caps.encoder = enc.name
+					break
+				}
+			}
+			log.Printf("[Video] Windows HW AV1 probe: encoder=%q", av1Caps.encoder)
+		case "linux":
+			nvCtx, nvCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			nvCmd := exec.CommandContext(nvCtx, ffmpegBin,
+				"-hide_banner", "-loglevel", "error",
+				"-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
+				"-frames:v", "1", "-pix_fmt", "yuv420p",
+				"-c:v", "av1_nvenc", "-preset", "p1", "-tune", "ull",
+				"-f", "ivf", "-",
+			)
+			out, err := nvCmd.Output()
+			nvCancel()
+			if err == nil && len(out) > 32 && string(out[:4]) == "DKIF" {
+				av1Caps.encoder = "av1_nvenc"
+				log.Printf("[Video] Linux HW AV1 probe: encoder=av1_nvenc")
+				return
+			}
+			for _, dev := range []string{"/dev/dri/renderD128", "/dev/dri/renderD129"} {
+				if _, statErr := os.Stat(dev); statErr != nil {
+					continue
+				}
+				vCtx, vCancel := context.WithTimeout(context.Background(), 5*time.Second)
+				vCmd := exec.CommandContext(vCtx, ffmpegBin,
+					"-hide_banner", "-loglevel", "error",
+					"-vaapi_device", dev,
+					"-f", "lavfi", "-i", "color=c=black:s=320x180:r=30",
+					"-frames:v", "1",
+					"-vf", "format=nv12,hwupload",
+					"-c:v", "av1_vaapi", "-g", "30", "-b:v", "2000k",
+					"-f", "ivf", "-",
+				)
+				vOut, vErr := vCmd.Output()
+				vCancel()
+				if vErr == nil && len(vOut) > 32 && string(vOut[:4]) == "DKIF" {
+					av1Caps.encoder = "av1_vaapi"
+					av1Caps.vaapiDevice = dev
+					log.Printf("[Video] Linux HW AV1 probe: encoder=av1_vaapi device=%s", dev)
+					return
+				}
+			}
+			log.Printf("[Video] Linux HW AV1 probe: unavailable")
+		}
+	})
+	return av1Caps.encoder, av1Caps.vaapiDevice
+}
+
+func computeH264BitrateKbpsForConfig(cfg VideoConfig, outW, outH int) int {
+	kbps := computeH264BitrateKbps(cfg.Quality, cfg.FPS, outW, outH)
+	if cfg.TextSharp {
+		kbps = kbps * 135 / 100
+		if kbps > 25000 {
+			kbps = 25000
+		}
+	}
+	return kbps
+}
+
 func computeH264Bitrate(quality, fps, outW, outH int) string {
 	return fmt.Sprintf("%dk", computeH264BitrateKbps(quality, fps, outW, outH))
+}
+
+func computeBitrateForConfig(cfg VideoConfig, outW, outH int) string {
+	return fmt.Sprintf("%dk", computeH264BitrateKbpsForConfig(cfg, outW, outH))
+}
+
+func (vs *VideoStreamer) runFFmpegAV1(ctx context.Context, sc ScreenDesc, cfg VideoConfig, av1Enc, vaapiDev string) error {
+	ffmpegBin := ResolveFFmpegPath()
+	if ffmpegBin == "" {
+		return errors.New("ffmpeg unavailable")
+	}
+
+	outW := int(float64(sc.Width)*cfg.Scale) &^ 1
+	outH := int(float64(sc.Height)*cfg.Scale) &^ 1
+	if outW < 320 {
+		outW = sc.Width &^ 1
+		outH = sc.Height &^ 1
+	}
+
+	scaleFlags := "fast_bilinear"
+	if cfg.TextSharp {
+		scaleFlags = "lanczos"
+	}
+
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostats"}
+	fpsStr := strconv.Itoa(cfg.FPS)
+
+	switch runtime.GOOS {
+	case "windows":
+		useDDA, _ := detectWindowsFFmpegCaps(ffmpegBin)
+		if useDDA {
+			args = append(args,
+				"-init_hw_device", "d3d11va",
+				"-filter_complex", fmt.Sprintf(
+					"ddagrab=output_idx=%d:framerate=%s:draw_mouse=0,hwdownload,format=bgra,scale=%d:%d:flags=%s,format=yuv420p",
+					cfg.Display, fpsStr, outW, outH, scaleFlags,
+				),
+			)
+		} else {
+			args = append(args,
+				"-f", "gdigrab",
+				"-framerate", fpsStr,
+				"-draw_mouse", "0",
+				"-offset_x", strconv.Itoa(sc.X),
+				"-offset_y", strconv.Itoa(sc.Y),
+				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
+				"-i", "desktop",
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=%s,format=yuv420p", outW, outH, scaleFlags),
+			)
+		}
+	case "linux":
+		if strings.EqualFold(os.Getenv("XDG_SESSION_TYPE"), "wayland") || os.Getenv("WAYLAND_DISPLAY") != "" {
+			return errors.New("x11grab AV1 unavailable under Wayland; falling back to Wayland Mutter pipeline")
+		}
+		displayEnv := os.Getenv("DISPLAY")
+		if displayEnv == "" {
+			displayEnv = ":0.0"
+		}
+		if av1Enc == "av1_vaapi" && vaapiDev != "" {
+			args = append(args,
+				"-vaapi_device", vaapiDev,
+				"-f", "x11grab",
+				"-framerate", fpsStr,
+				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
+				"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=%s,format=nv12,hwupload", outW, outH, scaleFlags),
+			)
+		} else {
+			args = append(args,
+				"-f", "x11grab",
+				"-framerate", fpsStr,
+				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
+				"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=%s,format=yuv420p", outW, outH, scaleFlags),
+			)
+		}
+	default:
+		return fmt.Errorf("hardware AV1 unsupported on %s", runtime.GOOS)
+	}
+
+	bitrate := computeBitrateForConfig(cfg, outW, outH)
+	gop := strconv.Itoa(cfg.FPS)
+	engineLabel := "av1"
+
+	switch av1Enc {
+	case "av1_amf":
+		engineLabel = "av1-amf"
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-c:v", "av1_amf",
+			"-usage", "lowlatency",
+			"-quality", "speed",
+		)
+		if cfg.IdleSave {
+			qv := "24"
+			if cfg.TextSharp {
+				qv = "18"
+			}
+			args = append(args, "-rc", "qvbr", "-qvbr_quality_level", qv, "-maxrate", bitrate)
+		} else {
+			args = append(args, "-rc", "cbr", "-b:v", bitrate, "-maxrate", bitrate)
+		}
+		args = append(args, "-g", gop, "-header_insertion_mode", "gop", "-f", "ivf", "pipe:1")
+	case "av1_nvenc":
+		engineLabel = "av1-nvenc"
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-c:v", "av1_nvenc",
+			"-preset", "p1",
+			"-tune", "ull",
+		)
+		if cfg.IdleSave {
+			cq := "24"
+			if cfg.TextSharp {
+				cq = "18"
+			}
+			args = append(args, "-rc", "vbr", "-cq", cq, "-b:v", "0", "-maxrate", bitrate, "-bufsize", bitrate)
+		} else {
+			args = append(args, "-rc", "cbr", "-b:v", bitrate, "-maxrate", bitrate)
+		}
+		args = append(args, "-g", gop, "-f", "ivf", "pipe:1")
+	case "av1_qsv":
+		engineLabel = "av1-qsv"
+		args = append(args,
+			"-pix_fmt", "yuv420p",
+			"-c:v", "av1_qsv",
+			"-preset", "veryfast",
+		)
+		if cfg.IdleSave {
+			q := "24"
+			if cfg.TextSharp {
+				q = "18"
+			}
+			args = append(args, "-global_quality", q, "-maxrate", bitrate)
+		} else {
+			args = append(args, "-b:v", bitrate, "-maxrate", bitrate)
+		}
+		args = append(args, "-g", gop, "-f", "ivf", "pipe:1")
+	case "av1_vaapi":
+		engineLabel = "av1-vaapi"
+		args = append(args, "-c:v", "av1_vaapi")
+		if cfg.IdleSave {
+			args = append(args, "-rc_mode", "VBR", "-b:v", bitrate, "-maxrate", bitrate)
+		} else {
+			args = append(args, "-b:v", bitrate, "-maxrate", bitrate)
+		}
+		args = append(args, "-g", gop, "-f", "ivf", "pipe:1")
+	default:
+		return fmt.Errorf("unknown AV1 encoder: %s", av1Enc)
+	}
+
+	cmd := exec.CommandContext(ctx, ffmpegBin, args...)
+	setHiddenProcAttr(cmd)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	stderrBuf := &cappedBuffer{max: maxStderrBytes}
+	cmd.Stderr = stderrBuf
+
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	defer func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	}()
+
+	return vs.pumpIVFToWebRTC(ctx, stdout, stderrBuf, engineLabel, outW, outH, cfg.FPS)
+}
+
+func (vs *VideoStreamer) pumpIVFToWebRTC(ctx context.Context, stdout io.Reader, stderrBuf *cappedBuffer, engineLabel string, outW, outH, fps int) error {
+	var fileHdr [32]byte
+	if _, err := io.ReadFull(stdout, fileHdr[:]); err != nil {
+		return fmt.Errorf("ivf header read failed (%v): %s", err, stderrBuf.String())
+	}
+	if string(fileHdr[0:4]) != "DKIF" {
+		return fmt.Errorf("invalid ivf magic %q: %s", string(fileHdr[0:4]), stderrBuf.String())
+	}
+	if string(fileHdr[8:12]) != "AV01" {
+		return fmt.Errorf("unexpected ivf fourcc %q (want AV01): %s", string(fileHdr[8:12]), stderrBuf.String())
+	}
+	hdrLen := int(binary.LittleEndian.Uint16(fileHdr[6:8]))
+	if hdrLen < 32 || hdrLen > 1024 {
+		return fmt.Errorf("invalid ivf header length %d: %s", hdrLen, stderrBuf.String())
+	}
+	if hdrLen > 32 {
+		skip := make([]byte, hdrLen-32)
+		if _, err := io.ReadFull(stdout, skip); err != nil {
+			return fmt.Errorf("ivf extended header read failed (%v): %s", err, stderrBuf.String())
+		}
+	}
+
+	vs.notifyInfo(engineLabel, outW, outH, fps)
+	defaultDur := time.Second / time.Duration(fps)
+	lastFrameTime := time.Now()
+
+	var frameHdr [12]byte
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, err := io.ReadFull(stdout, frameHdr[:]); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("ffmpeg ivf eof: %s", stderrBuf.String())
+			}
+			return err
+		}
+		frameSize := binary.LittleEndian.Uint32(frameHdr[0:4])
+		if frameSize == 0 {
+			continue
+		}
+		if frameSize > 16*1024*1024 {
+			return fmt.Errorf("invalid ivf frame size: %d", frameSize)
+		}
+		obuFrame := make([]byte, frameSize)
+		if _, err := io.ReadFull(stdout, obuFrame); err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+				return fmt.Errorf("ffmpeg ivf body eof: %s", stderrBuf.String())
+			}
+			return err
+		}
+
+		now := time.Now()
+		dur := now.Sub(lastFrameTime)
+		lastFrameTime = now
+		if dur <= 0 || dur > 250*time.Millisecond {
+			dur = defaultDur
+		}
+		if err := vs.av1Track.WriteSample(media.Sample{
+			Data:     obuFrame,
+			Duration: dur,
+		}); err != nil {
+			return err
+		}
+	}
 }
 
 // runFFmpegH264 uses native zero-copy VideoToolbox (macOS cf-mac-capture) or bundled/system ffmpeg
@@ -623,7 +981,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 	// Zero BGRA pipe copy, zero CPU swscale, zero ffmpeg process overhead.
 	if runtime.GOOS == "darwin" {
 		if sckBin := resolveMacCaptureHelper(); sckBin != "" {
-			bitrateKbps := computeH264BitrateKbps(cfg.Quality, cfg.FPS, outW, outH)
+			bitrateKbps := computeH264BitrateKbpsForConfig(cfg, outW, outH)
 			cmd := exec.CommandContext(ctx, sckBin,
 				strconv.Itoa(cfg.Display),
 				strconv.Itoa(outW),
@@ -663,6 +1021,10 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostats"}
 	fpsStr := strconv.Itoa(cfg.FPS)
+	scaleFlags := "fast_bilinear"
+	if cfg.TextSharp {
+		scaleFlags = "lanczos"
+	}
 	encoderName := "libx264"
 	engineLabel := "h264"
 
@@ -678,8 +1040,8 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 			args = append(args,
 				"-init_hw_device", "d3d11va",
 				"-filter_complex", fmt.Sprintf(
-					"ddagrab=output_idx=%d:framerate=%s:draw_mouse=0,hwdownload,format=bgra,scale=%d:%d:flags=fast_bilinear,format=yuv420p",
-					cfg.Display, fpsStr, outW, outH,
+					"ddagrab=output_idx=%d:framerate=%s:draw_mouse=0,hwdownload,format=bgra,scale=%d:%d:flags=%s,format=yuv420p",
+					cfg.Display, fpsStr, outW, outH, scaleFlags,
 				),
 			)
 		} else {
@@ -691,7 +1053,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 				"-offset_y", strconv.Itoa(sc.Y),
 				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 				"-i", "desktop",
-				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=%s,format=yuv420p", outW, outH, scaleFlags),
 			)
 		}
 	case "darwin":
@@ -715,7 +1077,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 				"-vcodec", "mjpeg",
 				"-framerate", fpsStr,
 				"-i", "pipe:0",
-				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=%s,format=yuv420p", outW, outH, scaleFlags),
 			)
 		}
 	default: // linux
@@ -734,7 +1096,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 				"-framerate", fpsStr,
 				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 				"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
-				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=nv12,hwupload", outW, outH),
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=%s,format=nv12,hwupload", outW, outH, scaleFlags),
 			)
 		} else {
 			args = append(args,
@@ -742,12 +1104,12 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 				"-framerate", fpsStr,
 				"-video_size", fmt.Sprintf("%dx%d", sc.Width, sc.Height),
 				"-i", fmt.Sprintf("%s+%d,%d", displayEnv, sc.X, sc.Y),
-				"-vf", fmt.Sprintf("scale=%d:%d:flags=fast_bilinear,format=yuv420p", outW, outH),
+				"-vf", fmt.Sprintf("scale=%d:%d:flags=%s,format=yuv420p", outW, outH, scaleFlags),
 			)
 		}
 	}
 
-	bitrate := computeH264Bitrate(cfg.Quality, cfg.FPS, outW, outH)
+	bitrate := computeBitrateForConfig(cfg, outW, outH)
 	gop := strconv.Itoa(cfg.FPS)
 
 	switch encoderName {
@@ -758,12 +1120,30 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 			"-c:v", "h264_amf",
 			"-usage", "ultralowlatency",
 			"-quality", "speed",
-			"-rc", "cbr",
-			"-b:v", bitrate,
-			"-maxrate", bitrate,
+		)
+		if cfg.TextSharp {
+			args = append(args, "-profile:v", "high")
+		}
+		if cfg.IdleSave {
+			qv := "24"
+			if cfg.TextSharp {
+				qv = "18"
+			}
+			args = append(args,
+				"-rc", "qvbr",
+				"-qvbr_quality_level", qv,
+				"-maxrate", bitrate,
+			)
+		} else {
+			args = append(args,
+				"-rc", "cbr",
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+			)
+		}
+		args = append(args,
 			"-g", gop,
 			"-bf", "0",
-			"-header_insertion_mode", "gop",
 			"-f", "h264",
 			"pipe:1",
 		)
@@ -774,9 +1154,30 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 			"-c:v", "h264_nvenc",
 			"-preset", "p1",
 			"-tune", "ull",
-			"-rc", "cbr",
-			"-b:v", bitrate,
-			"-maxrate", bitrate,
+		)
+		if cfg.TextSharp {
+			args = append(args, "-profile:v", "high")
+		}
+		if cfg.IdleSave {
+			cq := "23"
+			if cfg.TextSharp {
+				cq = "18"
+			}
+			args = append(args,
+				"-rc", "vbr",
+				"-cq", cq,
+				"-b:v", "0",
+				"-maxrate", bitrate,
+				"-bufsize", bitrate,
+			)
+		} else {
+			args = append(args,
+				"-rc", "cbr",
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+			)
+		}
+		args = append(args,
 			"-g", gop,
 			"-bf", "0",
 			"-forced-idr", "1",
@@ -789,8 +1190,26 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 			"-pix_fmt", "yuv420p",
 			"-c:v", "h264_qsv",
 			"-preset", "veryfast",
-			"-b:v", bitrate,
-			"-maxrate", bitrate,
+		)
+		if cfg.TextSharp {
+			args = append(args, "-profile:v", "high")
+		}
+		if cfg.IdleSave {
+			q := "23"
+			if cfg.TextSharp {
+				q = "18"
+			}
+			args = append(args,
+				"-global_quality", q,
+				"-maxrate", bitrate,
+			)
+		} else {
+			args = append(args,
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+			)
+		}
+		args = append(args,
 			"-g", gop,
 			"-bf", "0",
 			"-f", "h264",
@@ -798,10 +1217,23 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		)
 	case "h264_vaapi":
 		engineLabel = "h264-vaapi"
+		args = append(args, "-c:v", "h264_vaapi")
+		if cfg.TextSharp {
+			args = append(args, "-profile:v", "high")
+		}
+		if cfg.IdleSave {
+			args = append(args,
+				"-rc_mode", "VBR",
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+			)
+		} else {
+			args = append(args,
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+			)
+		}
 		args = append(args,
-			"-c:v", "h264_vaapi",
-			"-b:v", bitrate,
-			"-maxrate", bitrate,
 			"-g", gop,
 			"-bf", "0",
 			"-f", "h264",
@@ -809,14 +1241,33 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		)
 	case "h264_videotoolbox":
 		engineLabel = "h264-vt"
+		profile := "baseline"
+		if cfg.TextSharp {
+			profile = "high"
+		}
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-c:v", "h264_videotoolbox",
 			"-realtime", "1",
 			"-allow_sw", "1",
-			"-profile:v", "baseline",
-			"-b:v", bitrate,
-			"-maxrate", bitrate,
+			"-profile:v", profile,
+		)
+		if cfg.IdleSave {
+			qv := "65"
+			if cfg.TextSharp {
+				qv = "80"
+			}
+			args = append(args,
+				"-q:v", qv,
+				"-maxrate", bitrate,
+			)
+		} else {
+			args = append(args,
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+			)
+		}
+		args = append(args,
 			"-g", gop,
 			"-bf", "0",
 			"-f", "h264",
@@ -824,19 +1275,39 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		)
 	default:
 		engineLabel = "h264"
+		profile := "baseline"
+		if cfg.TextSharp {
+			profile = "high"
+		}
 		args = append(args,
 			"-pix_fmt", "yuv420p",
 			"-c:v", "libx264",
 			"-preset", "ultrafast",
 			"-tune", "zerolatency",
-			"-profile:v", "baseline",
+			"-profile:v", profile,
 			"-level", "5.1",
 			"-g", gop,
 			"-keyint_min", gop,
 			"-sc_threshold", "0",
-			"-b:v", bitrate,
-			"-maxrate", bitrate,
-			"-bufsize", bitrate,
+		)
+		if cfg.IdleSave {
+			crf := "24"
+			if cfg.TextSharp {
+				crf = "18"
+			}
+			args = append(args,
+				"-crf", crf,
+				"-maxrate", bitrate,
+				"-bufsize", bitrate,
+			)
+		} else {
+			args = append(args,
+				"-b:v", bitrate,
+				"-maxrate", bitrate,
+				"-bufsize", bitrate,
+			)
+		}
+		args = append(args,
 			"-x264-params", "repeat-headers=1:slices=1:sliced-threads=0:bframes=0:annexb=1",
 			"-f", "h264",
 			"pipe:1",

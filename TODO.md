@@ -1,6 +1,14 @@
 # cf-remote 规划与待办事项 (TODO)
 
-## 近期已完成 (v0.5.0 – v0.5.6)
+## 近期已完成 (v0.5.0 – v0.6.0)
+- [x] **RustDesk 级专业远控套件 (`v0.6.0`)**：
+  - **双向文件传输（WebRTC `files` 独立数据通道）**：支持远程目录浏览、Windows 磁盘列表、新建文件夹、安全删除、实时 MB/s 进度下载与全画布拖拽上传至远端桌面；
+  - **隐私防窥模式**：Windows 采用 `WDA_EXCLUDEFROMCAPTURE` 全屏黑幕（本地物理屏全黑，远端 DXGI 正常清晰可见，断开自动撤销）；
+  - **硬件 AV1 编码 + 静止 VBR 省流 + 清晰文字锐化**：支持 `av1_amf`/`av1_nvenc`/`av1_vaapi`（IVF/OBU 直推 WebRTC AV1 轨道）、静止屏幕 QVBR/VBR 极速降码率与 High Profile + Lanczos 锐化；
+  - **临时物理分辨率降级 + 自动还原**：支持 Windows 4K 临时切 1080p/720p 并保证断开自动恢复原 4K 模式；
+  - **远端光标形状实时同步**：12 种 Win32 系统光标实时映射浏览器 CSS `cursor`；
+  - **Windows `LocalSystem` 服务提权模式**：`remote-agent install-system-service` 通过 Session Broker + Job Object 穿透 UAC 弹窗与锁屏界面。
+- [x] **外网 4K 分辨率降级与弱网自动 ABR (`v0.5.7`)**：支持 `540p/720p/1080p/1440p/原生` 一键目标分辨率、外网自动 ABR 阶梯降级与恢复、Agent 像素面积联动码率削减及网页 RDP 分辨率上限。
 - [x] **Ubuntu 24.04/26.04 GNOME Wayland 原生桌面抓屏（NVENC/VA-API 60–120fps）与键鼠直通 (`v0.5.6`)**：
   - 纯 Go D-Bus (`godbus/dbus/v5`) 零 CGO 直连 `org.gnome.Mutter.RemoteDesktop` + `ScreenCast` → PipeWire → GStreamer 硬件编码（`nvh264enc` NVIDIA NVENC / `vah264enc` / `vah264lpenc` Intel VA-API / `x264enc`），彻底解决 GNOME 50 纯 Wayland 无 X11 导致的黑屏问题；
   - 同步接管 Wayland 原生绝对指针、点击、滚轮与键盘 Keysym 注入（无需 `xdotool` 或 `root /dev/uinput`），同时支撑「桌面」与「纯键鼠 KVM」。

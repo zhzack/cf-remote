@@ -6,6 +6,7 @@ import (
 	"log"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/pion/webrtc/v4"
 )
@@ -20,6 +21,7 @@ type PeerSession struct {
 	pc            *webrtc.PeerConnection
 	ctrlDC        *webrtc.DataChannel
 	termDC        *webrtc.DataChannel
+	fileSess      *FileSession
 	videoStreamer *VideoStreamer
 	audioStreamer *AudioStreamer
 	term          TerminalBackend
@@ -28,6 +30,7 @@ type PeerSession struct {
 	pendingICE    []webrtc.ICECandidateInit
 	displayIdx    int
 	closed        bool
+	cursorStopCh  chan struct{}
 
 	// Prioritized non-blocking input queue: discrete actions (clicks/keys/wheel) always preempt coalesced mouse moves
 	inputStopCh chan struct{}
@@ -48,6 +51,11 @@ func (ps *PeerSession) allowsTerminal() bool {
 func (ps *PeerSession) allowsTCPTunnel() bool {
 	m := strings.ToLower(strings.TrimSpace(ps.Mode))
 	return m == "tcp_p2p" || m == "vnc_p2p"
+}
+
+func (ps *PeerSession) allowsFiles() bool {
+	m := strings.ToLower(strings.TrimSpace(ps.Mode))
+	return m == "" || m == "desktop" || m == "full" || m == "kvm" || m == "input" || m == "terminal" || m == "ssh" || m == "files"
 }
 
 func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig func(SignalMessage), onClose func()) (*PeerSession, error) {
@@ -86,6 +94,7 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 	go ps.runInputDispatcher()
 
 	var videoTrack *webrtc.TrackLocalStaticSample
+	var av1Track *webrtc.TrackLocalStaticSample
 	if ps.allowsDesktop() && len(ListDisplays()) > 0 {
 		videoTrack, err = webrtc.NewTrackLocalStaticSample(
 			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeH264},
@@ -95,6 +104,16 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 		if err == nil {
 			if _, addErr := pc.AddTrack(videoTrack); addErr != nil {
 				videoTrack = nil
+			}
+		}
+		av1Track, err = webrtc.NewTrackLocalStaticSample(
+			webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeAV1},
+			"video-av1",
+			"cf-remote",
+		)
+		if err == nil {
+			if _, addErr := pc.AddTrack(av1Track); addErr != nil {
+				av1Track = nil
 			}
 		}
 	}
@@ -113,7 +132,7 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 		}
 	}
 
-	ps.videoStreamer = NewVideoStreamer(videoTrack, func(v interface{}) {
+	ps.videoStreamer = NewVideoStreamer(videoTrack, av1Track, func(v interface{}) {
 		ps.sendControl(v)
 	})
 	if m := strings.ToLower(strings.TrimSpace(mode)); m == "kvm" || m == "input" {
@@ -155,9 +174,34 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 			ps.mu.Lock()
 			ps.ctrlDC = dc
 			ps.mu.Unlock()
+			dc.OnOpen(func() {
+				ps.startCursorPoller(dc)
+			})
+			dc.OnClose(func() {
+				ps.stopCursorPoller()
+			})
 			dc.OnMessage(func(msg webrtc.DataChannelMessage) {
 				ps.handleControlMessage(msg.Data)
 			})
+		case "files":
+			if !ps.allowsFiles() {
+				log.Printf("[RTC] Rejected files channel in mode=%q (session=%s)", ps.Mode, ps.SessionID)
+				_ = dc.Close()
+				return
+			}
+			fs := attachFilesDataChannel(dc)
+			ps.mu.Lock()
+			if ps.closed {
+				ps.mu.Unlock()
+				fs.Close()
+				_ = dc.Close()
+				return
+			}
+			if ps.fileSess != nil {
+				ps.fileSess.Close()
+			}
+			ps.fileSess = fs
+			ps.mu.Unlock()
 		case "video":
 			if !ps.allowsDesktop() {
 				log.Printf("[RTC] Rejected video channel in mode=%q (session=%s)", ps.Mode, ps.SessionID)
@@ -263,6 +307,59 @@ func (ps *PeerSession) sendControl(v interface{}) {
 	_ = dc.SendText(string(b))
 }
 
+func (ps *PeerSession) stopCursorPoller() {
+	ps.mu.Lock()
+	ch := ps.cursorStopCh
+	ps.cursorStopCh = nil
+	ps.mu.Unlock()
+	if ch != nil {
+		close(ch)
+	}
+}
+
+func (ps *PeerSession) startCursorPoller(dc *webrtc.DataChannel) {
+	if !ps.allowsDesktop() {
+		return
+	}
+	ps.mu.Lock()
+	if ps.closed {
+		ps.mu.Unlock()
+		return
+	}
+	if ps.cursorStopCh != nil {
+		close(ps.cursorStopCh)
+	}
+	stopCh := make(chan struct{})
+	ps.cursorStopCh = stopCh
+	ps.mu.Unlock()
+
+	go func() {
+		ticker := time.NewTicker(80 * time.Millisecond)
+		defer ticker.Stop()
+		lastShape := ""
+		for {
+			select {
+			case <-stopCh:
+				return
+			case <-ps.inputStopCh:
+				return
+			case <-ticker.C:
+				if dc.ReadyState() != webrtc.DataChannelStateOpen {
+					return
+				}
+				shape := GetCurrentCursorShape()
+				if shape != "" && shape != lastShape {
+					lastShape = shape
+					ps.sendControl(map[string]interface{}{
+						"t":     "cursor_shape",
+						"shape": shape,
+					})
+				}
+			}
+		}
+	}()
+}
+
 func (ps *PeerSession) runInputDispatcher() {
 	for {
 		// Always drain high-priority discrete events (clicks, keys, hotkeys, wheel) before mouse moves
@@ -355,6 +452,9 @@ func (ps *PeerSession) handleControlMessage(raw []byte) {
 		if msg.Mode != "" {
 			cfg.Mode = msg.Mode
 		}
+		if msg.Codec != "" {
+			cfg.Codec = msg.Codec
+		}
 		if msg.FPS > 0 {
 			cfg.FPS = msg.FPS
 		}
@@ -363,6 +463,12 @@ func (ps *PeerSession) handleControlMessage(raw []byte) {
 		}
 		if msg.Scale > 0 {
 			cfg.Scale = msg.Scale
+		}
+		if msg.IdleSave != nil {
+			cfg.IdleSave = *msg.IdleSave
+		}
+		if msg.TextSharp != nil {
+			cfg.TextSharp = *msg.TextSharp
 		}
 		if msg.Display != nil {
 			cfg.Display = *msg.Display
@@ -377,6 +483,66 @@ func (ps *PeerSession) handleControlMessage(raw []byte) {
 		ps.displayIdx = cfg.Display
 		ps.mu.Unlock()
 		go ps.videoStreamer.ApplyConfig(cfg)
+	case "privacy_mode":
+		enabled := false
+		if msg.Enabled != nil {
+			enabled = *msg.Enabled
+		}
+		go func(en bool) {
+			mode, err := SetPrivacyMode(en)
+			errMsg := ""
+			if err != nil {
+				errMsg = err.Error()
+			}
+			ps.sendControl(map[string]interface{}{
+				"t":       "privacy_status",
+				"enabled": en && err == nil,
+				"mode":    mode,
+				"error":   errMsg,
+			})
+		}(enabled)
+	case "display_mode":
+		go func(m ControlMessage) {
+			if m.Restore {
+				restored, err := RestorePhysicalDisplayMode()
+				errMsg := ""
+				if err != nil {
+					errMsg = err.Error()
+				}
+				ps.sendControl(map[string]interface{}{
+					"t":        "display_mode_status",
+					"width":    0,
+					"height":   0,
+					"restored": restored,
+					"error":    errMsg,
+				})
+				if restored && err == nil && ps.videoStreamer != nil {
+					ps.videoStreamer.Restart()
+				}
+				return
+			}
+			ps.mu.Lock()
+			dIdx := ps.displayIdx
+			ps.mu.Unlock()
+			if m.Display != nil {
+				dIdx = *m.Display
+			}
+			actualW, actualH, err := SetPhysicalDisplayMode(dIdx, m.Width, m.Height)
+			errMsg := ""
+			if err != nil {
+				errMsg = err.Error()
+			}
+			ps.sendControl(map[string]interface{}{
+				"t":        "display_mode_status",
+				"width":    actualW,
+				"height":   actualH,
+				"restored": false,
+				"error":    errMsg,
+			})
+			if err == nil && ps.videoStreamer != nil {
+				ps.videoStreamer.Restart()
+			}
+		}(msg)
 	case "audio_config", "audio_cfg":
 		go ps.handleAudioConfig(msg.Mode)
 	case "mouse_move":
@@ -561,14 +727,30 @@ func (ps *PeerSession) Close() {
 	ps.closed = true
 	p := ps.term
 	ps.term = nil
+	fs := ps.fileSess
+	ps.fileSess = nil
+	cursorStop := ps.cursorStopCh
+	ps.cursorStopCh = nil
 	vs := ps.videoStreamer
 	as := ps.audioStreamer
 	pc := ps.pc
 	onClose := ps.onClose
 	ps.mu.Unlock()
 
+	// CRITICAL SAFETY: always restore host privacy screen & physical display resolution when a desktop session closes
+	if ps.allowsDesktop() {
+		CleanupPrivacyMode()
+		_, _ = RestorePhysicalDisplayMode()
+	}
+
+	if cursorStop != nil {
+		close(cursorStop)
+	}
 	if ps.inputStopCh != nil {
 		close(ps.inputStopCh)
+	}
+	if fs != nil {
+		fs.Close()
 	}
 	if vs != nil {
 		vs.Stop()

@@ -21,6 +21,9 @@ import {
   Sparkles,
   ExternalLink,
   RefreshCw,
+  ChevronDown,
+  ChevronRight,
+  ShieldAlert,
 } from 'lucide-react';
 import { DeviceItem } from '../types';
 import { fetchApi } from '../api';
@@ -115,6 +118,8 @@ export const DeviceDetailModal: React.FC<Props> = ({
 
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [updatingOta, setUpdatingOta] = useState(false);
+  const [showUacGuide, setShowUacGuide] = useState(false);
+  const [copiedUacCmd, setCopiedUacCmd] = useState<'' | 'install' | 'uninstall'>('');
 
   const notify = (text: string, ok = true) => {
     setLocalToast({ text, ok });
@@ -658,6 +663,101 @@ export const DeviceDetailModal: React.FC<Props> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Windows UAC & Lock-Screen Elevation Guide (Collapsible) */}
+              {(device.os || '').toLowerCase() === 'windows' && (
+                <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.04] overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowUacGuide((v) => !v)}
+                    className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left hover:bg-amber-500/[0.06] transition"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
+                      <span className="text-xs font-medium text-amber-200 truncate">
+                        Windows UAC 弹窗 &amp; 锁屏穿透（系统服务提权）
+                      </span>
+                    </div>
+                    {showUacGuide ? (
+                      <ChevronDown className="w-4 h-4 text-amber-300/80 shrink-0" />
+                    ) : (
+                      <ChevronRight className="w-4 h-4 text-amber-300/80 shrink-0" />
+                    )}
+                  </button>
+
+                  {showUacGuide && (
+                    <div className="px-4 pb-3.5 pt-0.5 space-y-2.5 border-t border-amber-500/15 text-[11px]">
+                      <p className="text-slate-300 leading-relaxed pt-2">
+                        将 Agent 注册为 Windows <code className="px-1 py-0.5 rounded bg-slate-800 text-amber-300 font-mono">LocalSystem</code> 系统服务后，可在 WebRTC 远程桌面中直接点击管理员 UAC 提权弹窗、操作高权限窗口以及解锁 Windows 锁屏界面。请以<span className="text-amber-200 font-medium">管理员身份运行 PowerShell</span>执行：
+                      </p>
+
+                      <div className="rounded-lg border border-slate-800 bg-slate-950/85 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-emerald-300 font-medium">安装并启用系统服务提权</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText('remote-agent install-system-service');
+                                setCopiedUacCmd('install');
+                                window.setTimeout(() => setCopiedUacCmd(''), 1800);
+                              } catch {}
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[10px] transition"
+                          >
+                            {copiedUacCmd === 'install' ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-300">已复制</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>复制命令</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <div className="font-mono text-xs text-emerald-300 select-all">
+                          remote-agent install-system-service
+                        </div>
+                      </div>
+
+                      <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 p-2.5 space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10px] text-slate-400">卸载系统服务（恢复普通用户模式）</span>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await navigator.clipboard.writeText('remote-agent uninstall-system-service');
+                                setCopiedUacCmd('uninstall');
+                                window.setTimeout(() => setCopiedUacCmd(''), 1800);
+                              } catch {}
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px] transition"
+                          >
+                            {copiedUacCmd === 'uninstall' ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-300">已复制</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>复制命令</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-300 select-all">
+                          remote-agent uninstall-system-service
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
             </>
           ) : (
             /* Encrypted Credentials Tab */

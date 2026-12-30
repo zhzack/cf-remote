@@ -323,7 +323,9 @@ func (vs *VideoStreamer) startLinuxWaylandH264(ctx context.Context, sc ScreenDes
 	if keepaliveMs < 8 {
 		keepaliveMs = 8
 	}
-	bitrateKbps := computeH264BitrateKbps(cfg.Quality, fps, outW, outH)
+	cfgForRate := cfg
+	cfgForRate.FPS = fps
+	bitrateKbps := computeH264BitrateKbpsForConfig(cfgForRate, outW, outH)
 
 	args := []string{
 		"-q",
@@ -338,14 +340,18 @@ func (vs *VideoStreamer) startLinuxWaylandH264(ctx context.Context, sc ScreenDes
 		args = append(args, "!", "videorate", "!", fmt.Sprintf("video/x-raw,framerate=%d/1", fps))
 	}
 	if hasScale && (outW != sess.width || outH != sess.height) {
-		args = append(args, "!", "videoscale", "method=0", "!", fmt.Sprintf("video/x-raw,width=%d,height=%d", outW, outH))
+		scaleMethod := 0
+		if cfg.TextSharp {
+			scaleMethod = 3 // lanczos
+		}
+		args = append(args, "!", "videoscale", fmt.Sprintf("method=%d", scaleMethod), "!", fmt.Sprintf("video/x-raw,width=%d,height=%d", outW, outH))
 	}
 
 	engineLabel := "h264-wl"
 	switch enc {
 	case "nvh264enc":
 		engineLabel = "h264-nvenc-wl"
-		args = append(args,
+		nvArgs := []string{
 			"!", "videoconvert",
 			"!", "video/x-raw,format=NV12",
 			"!", "nvh264enc",
@@ -353,9 +359,22 @@ func (vs *VideoStreamer) startLinuxWaylandH264(ctx context.Context, sc ScreenDes
 			fmt.Sprintf("gop-size=%d", fps),
 			"zerolatency=true",
 			"bframes=0",
-			"rc-mode=cbr",
 			"preset=low-latency-hp",
-		)
+		}
+		if cfg.IdleSave {
+			qp := 23
+			if cfg.TextSharp {
+				qp = 18
+			}
+			nvArgs = append(nvArgs,
+				"rc-mode=vbr",
+				fmt.Sprintf("qp-const=%d", qp),
+				fmt.Sprintf("max-bitrate=%d", bitrateKbps),
+			)
+		} else {
+			nvArgs = append(nvArgs, "rc-mode=cbr")
+		}
+		args = append(args, nvArgs...)
 	case "vah264enc":
 		engineLabel = "h264-vaapi-wl"
 		args = append(args,
@@ -379,7 +398,7 @@ func (vs *VideoStreamer) startLinuxWaylandH264(ctx context.Context, sc ScreenDes
 		)
 	default:
 		engineLabel = "h264-x264-wl"
-		args = append(args,
+		x264Args := []string{
 			"!", "videoconvert",
 			"!", "video/x-raw,format=I420",
 			"!", "x264enc",
@@ -388,7 +407,15 @@ func (vs *VideoStreamer) startLinuxWaylandH264(ctx context.Context, sc ScreenDes
 			fmt.Sprintf("bitrate=%d", bitrateKbps),
 			fmt.Sprintf("key-int-max=%d", fps),
 			"bframes=0",
-		)
+		}
+		if cfg.IdleSave {
+			q := 24
+			if cfg.TextSharp {
+				q = 18
+			}
+			x264Args = append(x264Args, "pass=qual", fmt.Sprintf("quantizer=%d", q))
+		}
+		args = append(args, x264Args...)
 	}
 
 	if hasParse {
