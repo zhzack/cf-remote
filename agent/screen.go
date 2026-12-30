@@ -552,24 +552,52 @@ func detectLinuxFFmpegEncoder(ffmpegBin string) (string, string) {
 	return linuxCaps.encoder, linuxCaps.vaapiDevice
 }
 
-func computeH264BitrateKbps(quality, fps int) int {
+func computeH264BitrateKbps(quality, fps, outW, outH int) int {
 	kbps := 3000
 	switch {
 	case quality < 45:
 		kbps = 1000
 	case quality < 65:
-		kbps = 3000
+		kbps = 2600
 	case quality < 80:
-		kbps = 6000
+		kbps = 5500
 	case quality < 90:
-		kbps = 12000
+		kbps = 11000
 	default:
-		kbps = 18000
+		kbps = 16000
 	}
 	if fps >= 90 {
 		kbps = kbps * 15 / 10
 	} else if fps >= 60 {
 		kbps = kbps * 13 / 10
+	} else if fps <= 18 {
+		kbps = kbps * 65 / 100
+	}
+	// Scale bitrate smoothly with output pixel area relative to 1080p (1920x1080 = 2.07M px)
+	// so downscaling a 4K display to 720p/540p genuinely slashes WAN bandwidth by 60-85%.
+	if outW > 0 && outH > 0 {
+		pixels := float64(outW * outH)
+		ratio := pixels / (1920.0 * 1080.0)
+		// Sub-linear scaling (approx ratio^0.65) keeps 720p crisp while slashing unnecessary bitrate
+		var factor float64
+		switch {
+		case ratio <= 0.30: // <= 540p
+			factor = 0.42
+		case ratio <= 0.50: // ~720p
+			factor = 0.58
+		case ratio <= 0.80: // ~900p
+			factor = 0.80
+		case ratio <= 1.15: // ~1080p
+			factor = 1.00
+		case ratio <= 2.00: // ~1440p
+			factor = 1.35
+		default: // 4K
+			factor = 1.65
+		}
+		kbps = int(float64(kbps) * factor)
+	}
+	if kbps < 450 {
+		kbps = 450
 	}
 	if kbps > 25000 {
 		kbps = 25000
@@ -577,8 +605,8 @@ func computeH264BitrateKbps(quality, fps int) int {
 	return kbps
 }
 
-func computeH264Bitrate(quality, fps int) string {
-	return fmt.Sprintf("%dk", computeH264BitrateKbps(quality, fps))
+func computeH264Bitrate(quality, fps, outW, outH int) string {
+	return fmt.Sprintf("%dk", computeH264BitrateKbps(quality, fps, outW, outH))
 }
 
 // runFFmpegH264 uses native zero-copy VideoToolbox (macOS cf-mac-capture) or bundled/system ffmpeg
@@ -595,7 +623,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 	// Zero BGRA pipe copy, zero CPU swscale, zero ffmpeg process overhead.
 	if runtime.GOOS == "darwin" {
 		if sckBin := resolveMacCaptureHelper(); sckBin != "" {
-			bitrateKbps := computeH264BitrateKbps(cfg.Quality, cfg.FPS)
+			bitrateKbps := computeH264BitrateKbps(cfg.Quality, cfg.FPS, outW, outH)
 			cmd := exec.CommandContext(ctx, sckBin,
 				strconv.Itoa(cfg.Display),
 				strconv.Itoa(outW),
@@ -719,7 +747,7 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		}
 	}
 
-	bitrate := computeH264Bitrate(cfg.Quality, cfg.FPS)
+	bitrate := computeH264Bitrate(cfg.Quality, cfg.FPS, outW, outH)
 	gop := strconv.Itoa(cfg.FPS)
 
 	switch encoderName {

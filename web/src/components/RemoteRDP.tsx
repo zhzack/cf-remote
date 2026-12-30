@@ -40,6 +40,7 @@ interface RDPPrefs {
   displayFit: 'fit' | 'fill' | 'actual';
   transportMode: 'auto' | 'rtc' | 'wss';
   autoResize: boolean;
+  maxHeight: 0 | 720 | 1080 | 1440;
   colorDepth: 24 | 16;
   security: RdpSecurity;
   enableAudio: boolean;
@@ -63,6 +64,7 @@ function loadRDPPrefs(): RDPPrefs {
         displayFit: p.displayFit === 'fill' || p.displayFit === 'actual' ? p.displayFit : 'fit',
         transportMode: p.transportMode === 'rtc' || p.transportMode === 'wss' ? p.transportMode : 'auto',
         autoResize: p.autoResize !== false,
+        maxHeight: p.maxHeight === 720 || p.maxHeight === 1080 || p.maxHeight === 1440 ? p.maxHeight : 0,
         colorDepth: p.colorDepth === 16 ? 16 : 24,
         security:
           p.security === 'nla' || p.security === 'tls' || p.security === 'rdp' ? p.security : 'any',
@@ -74,15 +76,21 @@ function loadRDPPrefs(): RDPPrefs {
     displayFit: 'fit',
     transportMode: 'auto',
     autoResize: true,
+    maxHeight: 0,
     colorDepth: 24,
     security: 'any',
     enableAudio: true,
   };
 }
 
-function clampResolution(w: number, h: number): { width: number; height: number } {
+function clampResolution(w: number, h: number, maxHeight: 0 | 720 | 1080 | 1440 = 0): { width: number; height: number } {
   let cw = Math.max(800, Math.min(2560, Math.floor(w)));
   let ch = Math.max(600, Math.min(1600, Math.floor(h)));
+  if (maxHeight > 0 && ch > maxHeight) {
+    const ratio = maxHeight / ch;
+    ch = maxHeight;
+    cw = Math.max(800, Math.floor(cw * ratio));
+  }
   cw = cw - (cw % 2);
   ch = ch - (ch % 2);
   return { width: cw, height: ch };
@@ -463,6 +471,9 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   const [displayFit, setDisplayFit] = useState<'fit' | 'fill' | 'actual'>(initialPrefs.displayFit);
   const [transportMode, setTransportMode] = useState<'auto' | 'rtc' | 'wss'>(initialPrefs.transportMode);
   const [autoResize, setAutoResize] = useState<boolean>(initialPrefs.autoResize);
+  const [maxHeight, setMaxHeight] = useState<0 | 720 | 1080 | 1440>(initialPrefs.maxHeight);
+  const maxHeightRef = useRef<0 | 720 | 1080 | 1440>(maxHeight);
+  maxHeightRef.current = maxHeight;
   const [colorDepth, setColorDepth] = useState<24 | 16>(initialPrefs.colorDepth);
   const [security, setSecurity] = useState<RdpSecurity>(initialPrefs.security);
   const [enableAudio, setEnableAudio] = useState<boolean>(initialPrefs.enableAudio);
@@ -488,13 +499,14 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
           displayFit,
           transportMode,
           autoResize,
+          maxHeight,
           colorDepth,
           security,
           enableAudio,
         })
       );
     } catch {}
-  }, [displayFit, transportMode, autoResize, colorDepth, security, enableAudio]);
+  }, [displayFit, transportMode, autoResize, maxHeight, colorDepth, security, enableAudio]);
 
   const unlockBrowserAudio = useCallback(() => {
     try {
@@ -644,7 +656,8 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const initialRes = clampResolution(
       (stage.clientWidth || window.innerWidth) * (dpr > 1.25 ? 1.25 : 1),
-      (stage.clientHeight || window.innerHeight) * (dpr > 1.25 ? 1.25 : 1)
+      (stage.clientHeight || window.innerHeight) * (dpr > 1.25 ? 1.25 : 1),
+      maxHeightRef.current
     );
 
     setStatus('connecting');
@@ -801,7 +814,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
         if (resizeDebounce !== null) window.clearTimeout(resizeDebounce);
         resizeDebounce = window.setTimeout(() => {
           if (!stageRef.current || !clientRef.current) return;
-          const next = clampResolution(stageRef.current.clientWidth, stageRef.current.clientHeight);
+          const next = clampResolution(stageRef.current.clientWidth, stageRef.current.clientHeight, maxHeightRef.current);
           try {
             clientRef.current.sendSize(next.width, next.height);
           } catch {}
@@ -907,9 +920,10 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
     } catch {}
   };
 
-  const triggerManualResize = () => {
+  const triggerManualResize = (overrideMaxH?: 0 | 720 | 1080 | 1440) => {
     if (!stageRef.current || !clientRef.current) return;
-    const next = clampResolution(stageRef.current.clientWidth, stageRef.current.clientHeight);
+    const cap = overrideMaxH !== undefined ? overrideMaxH : maxHeightRef.current;
+    const next = clampResolution(stageRef.current.clientWidth, stageRef.current.clientHeight, cap);
     try {
       clientRef.current.sendSize(next.width, next.height);
     } catch {}
@@ -1364,11 +1378,40 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                 <span>窗口缩放自动调整远端分辨率</span>
               </label>
               <button
-                onClick={triggerManualResize}
+                onClick={() => triggerManualResize()}
                 className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-sky-300"
               >
                 立即同步
               </button>
+            </div>
+            <div className="pt-1.5 space-y-1">
+              <div className="text-[11px] text-slate-400">远端 RDP 分辨率上限（弱网一键降级，实时生效）</div>
+              <div className="grid grid-cols-4 gap-1">
+                {(
+                  [
+                    { v: 720, label: '720p' },
+                    { v: 1080, label: '1080p' },
+                    { v: 1440, label: '1440p' },
+                    { v: 0, label: '自动' },
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.v}
+                    onClick={() => {
+                      setMaxHeight(item.v);
+                      maxHeightRef.current = item.v;
+                      triggerManualResize(item.v);
+                    }}
+                    className={`py-1 rounded-lg text-[11px] font-mono transition ${
+                      maxHeight === item.v
+                        ? 'bg-emerald-600 text-white'
+                        : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 

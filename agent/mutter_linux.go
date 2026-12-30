@@ -323,7 +323,7 @@ func (vs *VideoStreamer) startLinuxWaylandH264(ctx context.Context, sc ScreenDes
 	if keepaliveMs < 8 {
 		keepaliveMs = 8
 	}
-	bitrateKbps := computeH264BitrateKbps(cfg.Quality, fps)
+	bitrateKbps := computeH264BitrateKbps(cfg.Quality, fps, outW, outH)
 
 	args := []string{
 		"-q",

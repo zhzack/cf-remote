@@ -177,6 +177,21 @@ export const RemoteDesktop: React.FC<Props> = ({
   const activeNetKindRef = useRef<'lan' | 'wan' | null>(null);
   const [activeNetKind, setActiveNetKind] = useState<'lan' | 'wan'>('wan');
   const [showStatsOverlay, setShowStatsOverlay] = useState<boolean>(true);
+  const [autoAbr, setAutoAbr] = useState<boolean>(() => {
+    try {
+      const v = localStorage.getItem('cf_remote_auto_abr');
+      return v === null ? true : v === '1';
+    } catch {
+      return true;
+    }
+  });
+  const autoAbrRef = useRef<boolean>(autoAbr);
+  autoAbrRef.current = autoAbr;
+  const [abrNotice, setAbrNotice] = useState<string>('');
+  const abrNoticeTimerRef = useRef<number | null>(null);
+  const abrCeilingRef = useRef<{ scale: number; fps: number; quality: number } | null>(null);
+  const statsRef = useRef<VideoStats>(stats);
+  statsRef.current = stats;
 
   // Input control capture / release state (hotkey: Ctrl + Alt + Q)
   const [controlCaptured, setControlCaptured] = useState<boolean>(ticket.mode === 'full');
@@ -422,6 +437,114 @@ export const RemoteDesktop: React.FC<Props> = ({
     el.muted = audioMode === 'off';
   }, [audioVolume, audioMode]);
 
+  // Persist Auto-ABR preference
+  useEffect(() => {
+    try {
+      localStorage.setItem('cf_remote_auto_abr', autoAbr ? '1' : '0');
+    } catch {}
+  }, [autoAbr]);
+
+  const showAbrBanner = (msg: string) => {
+    setAbrNotice(msg);
+    if (abrNoticeTimerRef.current !== null) window.clearTimeout(abrNoticeTimerRef.current);
+    abrNoticeTimerRef.current = window.setTimeout(() => {
+      setAbrNotice('');
+      abrNoticeTimerRef.current = null;
+    }, 4500);
+  };
+
+  // Real-time Weak-Network Auto-ABR: steps down 4K/1440p -> 1080p -> 720p -> 540p when WAN stalls,
+  // and recovers smoothly when RTT & FPS stabilize (never overwriting user's saved ceiling!).
+  useEffect(() => {
+    if (!autoAbr || inputOnly || activeView === 'terminal') return;
+    if (route !== 'turn' && route !== 'p2p') return;
+    let badTicks = 0;
+    let goodTicks = 0;
+
+    const timer = window.setInterval(() => {
+      if (!autoAbrRef.current || inputOnlyRef.current || activeViewRef.current === 'terminal') return;
+      const st = statsRef.current;
+      const cur = videoPresetRef.current;
+      const sc = screens[cur.display] || screens[0];
+      const nativeH = sc?.height || frameSize.h || 1080;
+      if (!nativeH || st.engine === 'none' || st.engine === 'paused') return;
+
+      const ceiling = abrCeilingRef.current || { scale: cur.scale, fps: cur.fps, quality: cur.quality };
+      abrCeilingRef.current = ceiling;
+
+      const curOutH = Math.round(nativeH * cur.scale);
+      const congested =
+        (st.rttMs > 125 && curOutH > 540) ||
+        (st.fps > 0 && cur.fps >= 20 && st.fps < cur.fps * 0.58);
+      const healthy =
+        st.rttMs > 0 && st.rttMs < 55 && st.fps >= Math.max(12, cur.fps * 0.85);
+
+      if (congested) {
+        badTicks++;
+        goodTicks = 0;
+        if (badTicks >= 2) {
+          badTicks = 0;
+          let nextH = 540;
+          let nextFps = 15;
+          let nextQ = 45;
+          if (curOutH > 1180) {
+            nextH = 1080;
+            nextFps = Math.min(cur.fps, 30);
+            nextQ = Math.min(cur.quality, 70);
+          } else if (curOutH > 780) {
+            nextH = 720;
+            nextFps = Math.min(cur.fps, 24);
+            nextQ = Math.min(cur.quality, 55);
+          } else if (curOutH > 580) {
+            nextH = 540;
+            nextFps = 15;
+            nextQ = 45;
+          } else {
+            return;
+          }
+          const nextScale = Math.min(1, Math.max(0.25, Number((nextH / nativeH).toFixed(3))));
+          const nextCfg: VideoQualityPreset = { ...cur, scale: nextScale, fps: nextFps, quality: nextQ };
+          setVideoPreset(nextCfg);
+          clientRef.current?.updateVideoConfig(nextCfg);
+          showAbrBanner(`检测到弱网 (RTT ${st.rttMs || '--'}ms / ${st.fps}fps)，已自动降至 ${nextH}p · ${nextFps}fps`);
+        }
+      } else if (healthy) {
+        goodTicks++;
+        badTicks = 0;
+        if (goodTicks >= 4 && cur.scale < ceiling.scale - 0.03) {
+          goodTicks = 0;
+          let nextH = Math.round(nativeH * ceiling.scale);
+          let nextFps = ceiling.fps;
+          let nextQ = ceiling.quality;
+          if (curOutH < 680 && nextH >= 720) {
+            nextH = 720;
+            nextFps = Math.min(ceiling.fps, 24);
+            nextQ = Math.min(ceiling.quality, 55);
+          } else if (curOutH < 1020 && nextH >= 1080) {
+            nextH = 1080;
+            nextFps = Math.min(ceiling.fps, 30);
+            nextQ = Math.min(ceiling.quality, 70);
+          }
+          const nextScale = Math.min(ceiling.scale, Math.max(0.25, Number((nextH / nativeH).toFixed(3))));
+          const nextCfg: VideoQualityPreset = { ...cur, scale: nextScale, fps: nextFps, quality: nextQ };
+          setVideoPreset(nextCfg);
+          clientRef.current?.updateVideoConfig(nextCfg);
+          showAbrBanner(`网络已恢复稳定，画质自动回升至 ${nextH}p · ${nextFps}fps`);
+        }
+      } else {
+        badTicks = Math.max(0, badTicks - 1);
+      }
+    }, 4000);
+
+    return () => {
+      window.clearInterval(timer);
+      if (abrNoticeTimerRef.current !== null) {
+        window.clearTimeout(abrNoticeTimerRef.current);
+        abrNoticeTimerRef.current = null;
+      }
+    };
+  }, [autoAbr, inputOnly, activeView, route, screens, frameSize.h]);
+
   // Persist KVM sensitivity
   useEffect(() => {
     try {
@@ -456,20 +579,25 @@ export const RemoteDesktop: React.FC<Props> = ({
             const cur = videoPresetRef.current;
             const saved = loadSavedProfile(netKind);
             const paused = inputOnlyRef.current;
+            const sc0 = screens[cur.display] || screens[0] || ticket.device.screens?.[cur.display] || ticket.device.screens?.[0];
+            const nativeH = sc0?.height || 1080;
+            // On WAN, automatically cap 4K/2K screens to 1080p (~0.50 on 4K) by default so remote viewing stays fluid!
+            const defaultWanScale = nativeH > 1150 ? Math.max(0.35, Number((1080 / nativeH).toFixed(3))) : 0.75;
             const applied: VideoQualityPreset = saved
               ? {
                   ...cur,
                   mode: saved.mode || 'auto',
                   fps: saved.fps || (netKind === 'lan' ? 60 : 24),
                   quality: saved.quality || (netKind === 'lan' ? 85 : 65),
-                  scale: saved.scale || (netKind === 'lan' ? 0.85 : 0.65),
+                  scale: saved.scale || (netKind === 'lan' ? 0.85 : defaultWanScale),
                   display: cur.display,
                   enabled: !paused,
                   paused,
                 }
               : netKind === 'lan'
               ? { ...cur, fps: 60, quality: 85, scale: 0.85, display: cur.display, enabled: !paused, paused }
-              : { ...cur, fps: 24, quality: 65, scale: 0.65, display: cur.display, enabled: !paused, paused };
+              : { ...cur, fps: 24, quality: 65, scale: defaultWanScale, display: cur.display, enabled: !paused, paused };
+            abrCeilingRef.current = { scale: applied.scale, fps: applied.fps, quality: applied.quality };
             if (saved?.displayFit) {
               setDisplayFit(saved.displayFit);
             }
@@ -578,6 +706,7 @@ export const RemoteDesktop: React.FC<Props> = ({
       merged.enabled = !next.paused;
     }
     setVideoPreset(merged);
+    abrCeilingRef.current = { scale: merged.scale, fps: merged.fps, quality: merged.quality };
     clientRef.current?.updateVideoConfig(merged);
     if (activeNetKindRef.current) {
       saveProfile(activeNetKindRef.current, merged, displayFitRef.current);
@@ -1730,6 +1859,15 @@ export const RemoteDesktop: React.FC<Props> = ({
             />
           </label>
 
+          <label className="flex items-center justify-between rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-1.5 text-[11px] text-slate-300 cursor-pointer">
+            <span>外网弱网自动降级分辨率 (ABR 4K→1080p→720p)</span>
+            <input
+              type="checkbox"
+              checked={autoAbr}
+              onChange={(e) => setAutoAbr(e.target.checked)}
+            />
+          </label>
+
           {screens.length > 0 && (
             <div>
               <label className="block text-slate-400 mb-1.5">显示器（支持新窗口并行打开多屏）</label>
@@ -1825,22 +1963,64 @@ export const RemoteDesktop: React.FC<Props> = ({
           </div>
 
           <div>
-            <label className="block text-slate-400 mb-1">分辨率缩放（当前 {Math.round(videoPreset.scale * 100)}%）</label>
-            <div className="grid grid-cols-5 gap-1">
-              {[0.35, 0.5, 0.65, 0.85, 1.0].map((sc) => (
-                <button
-                  key={sc}
-                  onClick={() => applyVideoPreset({ scale: sc })}
-                  className={`py-1 rounded border font-mono text-[11px] ${
-                    Math.abs(videoPreset.scale - sc) < 0.02
-                      ? 'bg-sky-600 border-sky-500 text-white'
-                      : 'bg-slate-800 border-slate-700 text-slate-300'
-                  }`}
-                >
-                  {Math.round(sc * 100)}%
-                </button>
-              ))}
-            </div>
+            {(() => {
+              const activeSc = screens[videoPreset.display] || screens[0];
+              const nativeW = activeSc?.width || frameSize.w || 1920;
+              const nativeH = activeSc?.height || frameSize.h || 1080;
+              const outW = Math.max(320, Math.floor(nativeW * videoPreset.scale) & ~1);
+              const outH = Math.max(240, Math.floor(nativeH * videoPreset.scale) & ~1);
+              const targets = [
+                { label: '540p', h: 540 },
+                { label: '720p', h: 720 },
+                { label: '1080p', h: 1080 },
+                { label: '1440p', h: 1440 },
+                { label: '原生', h: nativeH },
+              ].filter((t) => t.label === '原生' || t.h < nativeH - 40);
+              return (
+                <>
+                  <label className="block text-slate-400 mb-1">
+                    输出分辨率降级（当前 <span className="text-sky-300 font-mono">{outW}×{outH}</span> / 原生 {nativeW}×{nativeH}）
+                  </label>
+                  <div className="flex flex-wrap gap-1 mb-1.5">
+                    {targets.map((t) => {
+                      const targetScale =
+                        t.label === '原生'
+                          ? 1.0
+                          : Math.min(1, Math.max(0.25, Number((t.h / nativeH).toFixed(3))));
+                      const isCur = Math.abs(outH - t.h) <= 24;
+                      return (
+                        <button
+                          key={t.label}
+                          onClick={() => applyVideoPreset({ scale: targetScale })}
+                          className={`flex-1 min-w-[52px] py-1 rounded border font-mono text-[11px] transition ${
+                            isCur
+                              ? 'bg-emerald-600 border-emerald-500 text-white'
+                              : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="grid grid-cols-5 gap-1">
+                    {[0.25, 0.35, 0.5, 0.75, 1.0].map((sc) => (
+                      <button
+                        key={sc}
+                        onClick={() => applyVideoPreset({ scale: sc })}
+                        className={`py-1 rounded border font-mono text-[10px] ${
+                          Math.abs(videoPreset.scale - sc) < 0.03
+                            ? 'bg-sky-600 border-sky-500 text-white'
+                            : 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800'
+                        }`}
+                      >
+                        {Math.round(sc * 100)}%
+                      </button>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
           </div>
 
           <div>
@@ -1923,6 +2103,12 @@ export const RemoteDesktop: React.FC<Props> = ({
         {errorMsg && (
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-30 rounded-xl border border-rose-500/50 bg-rose-950/90 px-4 py-2 text-xs text-rose-200 shadow-lg">
             {errorMsg}
+          </div>
+        )}
+
+        {abrNotice && !errorMsg && (
+          <div className="absolute top-12 left-1/2 -translate-x-1/2 z-30 rounded-full border border-sky-500/45 bg-[#0c1628]/95 px-4 py-1.5 text-xs text-sky-200 shadow-xl backdrop-blur">
+            {abrNotice}
           </div>
         )}
 
