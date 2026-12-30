@@ -14,12 +14,21 @@ import {
   Check,
   Network,
   Bot,
+  LayoutGrid,
+  FolderSync,
+  Wrench,
+  Eye,
+  MousePointer2,
+  Clock,
+  AlertTriangle,
+  RefreshCw,
 } from 'lucide-react';
 import { fetchApi } from './api';
 import {
   AuditLogItem,
   ConnectTicketResponse,
   DeviceItem,
+  PublicShareInfo,
   RDPTicketResponse,
   UserSession,
   VNCTicketResponse,
@@ -53,6 +62,18 @@ const ForwardsPanel = React.lazy(() =>
 );
 const AgentSkillPanel = React.lazy(() =>
   import('./components/AgentSkillPanel').then((m) => ({ default: m.AgentSkillPanel }))
+);
+const MonitorWallPanel = React.lazy(() =>
+  import('./components/MonitorWallPanel').then((m) => ({ default: m.MonitorWallPanel }))
+);
+const SyncPanel = React.lazy(() =>
+  import('./components/SyncPanel').then((m) => ({ default: m.SyncPanel }))
+);
+const FleetOpsPanel = React.lazy(() =>
+  import('./components/FleetOpsPanel').then((m) => ({ default: m.FleetOpsPanel }))
+);
+const ShareModal = React.lazy(() =>
+  import('./components/ShareModal').then((m) => ({ default: m.ShareModal }))
 );
 
 const FullscreenFallback = (
@@ -148,14 +169,38 @@ function detectDedicatedDeviceSlug(): string | null {
   return null;
 }
 
+function detectPublicShareToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  const m = window.location.pathname.match(/^\/share\/([^/?#]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+interface GuestTicketResponse extends ConnectTicketResponse {
+  permission: 'view' | 'control';
+  expires_at: number;
+}
+
 export default function App() {
   const [user, setUser] = useState<UserSession | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [ssoUrl, setSsoUrl] = useState('https://auth.b1uegrey.xyz');
   const [isLocalDev, setIsLocalDev] = useState(false);
 
-  const [tab, setTab] = useState<'devices' | 'forwards' | 'services' | 'relays' | 'agent' | 'audit'>('devices');
+  const [tab, setTab] = useState<
+    'devices' | 'wall' | 'sync' | 'ops' | 'forwards' | 'services' | 'relays' | 'agent' | 'audit'
+  >('devices');
   const [selectedServiceDeviceId, setSelectedServiceDeviceId] = useState<string>('');
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareModalDevice, setShareModalDevice] = useState<DeviceItem | null>(null);
+  const [shareRefreshSignal, setShareRefreshSignal] = useState(0);
+
+  // Public temporary guest share route (/share/:token) — handled BEFORE SSO login gate!
+  const publicShareToken = detectPublicShareToken();
+  const [publicShareInfo, setPublicShareInfo] = useState<PublicShareInfo | null>(null);
+  const [publicShareLoading, setPublicShareLoading] = useState<boolean>(Boolean(publicShareToken));
+  const [publicShareError, setPublicShareError] = useState<string>('');
+  const [guestConnecting, setGuestConnecting] = useState<boolean>(false);
+  const [guestTicket, setGuestTicket] = useState<GuestTicketResponse | null>(null);
   const [devices, setDevices] = useState<DeviceItem[]>([]);
   const [latestVersion, setLatestVersion] = useState('');
   const [relayOk, setRelayOk] = useState(false);
@@ -235,12 +280,57 @@ export default function App() {
     }
   }, []);
 
+  const loadPublicShare = useCallback(async (token: string) => {
+    setPublicShareLoading(true);
+    setPublicShareError('');
+    try {
+      const res = await fetch(`/api/shares/public/${encodeURIComponent(token)}`);
+      const data = (await res.json().catch(() => null)) as (PublicShareInfo & { error?: string }) | null;
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || '访客链接无效、已过期或已被吊销');
+      }
+      setPublicShareInfo(data);
+    } catch (e: any) {
+      setPublicShareInfo(null);
+      setPublicShareError(e?.message || '无法加载分享信息');
+    } finally {
+      setPublicShareLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
+    if (publicShareToken) {
+      loadPublicShare(publicShareToken);
+      setAuthLoading(false);
+      return;
+    }
     checkAuth();
     const onUnauth = () => setUser(null);
     window.addEventListener('auth:unauthorized', onUnauth);
     return () => window.removeEventListener('auth:unauthorized', onUnauth);
-  }, [checkAuth]);
+  }, [publicShareToken, loadPublicShare, checkAuth]);
+
+  const handleGuestConnect = async () => {
+    if (!publicShareToken) return;
+    setGuestConnecting(true);
+    setPublicShareError('');
+    try {
+      const res = await fetch(`/api/shares/public/${encodeURIComponent(publicShareToken)}/connect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json().catch(() => null)) as (GuestTicketResponse & { error?: string }) | null;
+      if (!res.ok || !data?.session_id) {
+        throw new Error(data?.error || '建立访客远程通道失败');
+      }
+      setGuestTicket(data);
+    } catch (e: any) {
+      setPublicShareError(e?.message || '连接失败');
+    } finally {
+      setGuestConnecting(false);
+    }
+  };
 
   const loadDevices = useCallback(async () => {
     if (!user) return;
@@ -533,6 +623,189 @@ export default function App() {
     showToast('设备已移除');
   };
 
+  const handleWakeDevice = async (device: DeviceItem) => {
+    try {
+      const res = await fetchApi<{
+        ok: boolean;
+        helper_device_name?: string;
+        mac?: string;
+        sent_targets?: string[];
+      }>(`/api/fleet/wol/${encodeURIComponent(device.id)}`, {
+        method: 'POST',
+        body: JSON.stringify({ mac: device.mac_addresses?.[0] }),
+      });
+      showToast(
+        `已通过「${res.helper_device_name || '局域网节点'}」向 ${res.mac || device.name} 发送 WoL 魔术包`
+      );
+    } catch (e: any) {
+      showToast(e?.message || '发送 WoL 唤醒包失败');
+    }
+  };
+
+  const handlePowerAction = async (
+    device: DeviceItem,
+    action: 'lock' | 'sleep' | 'reboot' | 'shutdown'
+  ) => {
+    const labelMap: Record<typeof action, string> = {
+      lock: '锁屏',
+      sleep: '休眠',
+      reboot: '重启',
+      shutdown: '关机',
+    };
+    try {
+      await fetchApi<{ ok: boolean; action: string }>(
+        `/api/fleet/power/${encodeURIComponent(device.id)}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ action, confirm: true }),
+        }
+      );
+      showToast(`已向「${device.name}」发送【${labelMap[action]}】指令`);
+    } catch (e: any) {
+      showToast(e?.message || `执行${labelMap[action]}失败`);
+    }
+  };
+
+  const openShareModal = (device?: DeviceItem | null) => {
+    setShareModalDevice(device || null);
+    setShareModalOpen(true);
+  };
+
+  // Public Guest Share Route (/share/:token) — rendered BEFORE SSO login gate!
+  if (publicShareToken) {
+    if (guestTicket) {
+      return (
+        <Suspense fallback={FullscreenFallback}>
+          <RemoteDesktop
+            ticket={guestTicket}
+            readOnly={guestTicket.permission === 'view'}
+            guestBanner={{
+              label: publicShareInfo?.label,
+              expiresAt: guestTicket.expires_at || publicShareInfo?.expires_at || Date.now() + 1800_000,
+            }}
+            onExit={() => {
+              setGuestTicket(null);
+              loadPublicShare(publicShareToken);
+            }}
+          />
+        </Suspense>
+      );
+    }
+
+    const remainMin = publicShareInfo
+      ? Math.max(0, Math.ceil((publicShareInfo.expires_at - Date.now()) / 60000))
+      : 0;
+    const isExpired = Boolean(publicShareInfo && publicShareInfo.expires_at <= Date.now());
+
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#090d16] p-4 text-slate-100">
+        <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0f1624] p-6 shadow-2xl space-y-5">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center">
+                <Monitor className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="text-sm font-bold text-white">CF-Remote 临时访客通道</div>
+                <div className="text-[11px] text-slate-400">端到端加密 · 免账号临时访问</div>
+              </div>
+            </div>
+            <button
+              onClick={() => loadPublicShare(publicShareToken)}
+              disabled={publicShareLoading}
+              className="p-2 rounded-lg border border-slate-800 bg-slate-900 hover:bg-slate-800 text-slate-300"
+              title="刷新状态"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${publicShareLoading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+
+          {publicShareLoading ? (
+            <div className="py-10 flex flex-col items-center gap-3 text-xs text-slate-400">
+              <div className="w-6 h-6 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+              <span>正在校验访客邀请链接...</span>
+            </div>
+          ) : publicShareError && !publicShareInfo ? (
+            <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-5 text-center space-y-2">
+              <AlertTriangle className="w-7 h-7 text-rose-400 mx-auto" />
+              <div className="text-sm font-semibold text-rose-200">链接不可用</div>
+              <div className="text-xs text-rose-300/90">{publicShareError}</div>
+            </div>
+          ) : publicShareInfo ? (
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-base font-bold text-white">{publicShareInfo.device_name}</div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">
+                      系统：{publicShareInfo.device_os || '未知'}
+                      {publicShareInfo.label ? ` · ${publicShareInfo.label}` : ''}
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-medium border ${
+                      publicShareInfo.online
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-slate-700 bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {publicShareInfo.online ? '在线' : '离线'}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-800/80">
+                  {publicShareInfo.permission === 'control' ? (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-amber-500/40 bg-amber-500/15 text-amber-300 text-[11px]">
+                      <MousePointer2 className="w-3 h-3" />
+                      允许键鼠控制
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-sky-500/40 bg-sky-500/15 text-sky-300 text-[11px]">
+                      <Eye className="w-3 h-3" />
+                      仅观看 (只读模式)
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-slate-700 bg-slate-900 text-slate-300 text-[11px]">
+                    <Clock className="w-3 h-3 text-slate-400" />
+                    {isExpired ? '已过期' : `剩余约 ${remainMin} 分钟`}
+                  </span>
+                </div>
+              </div>
+
+              {publicShareError && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
+                  {publicShareError}
+                </div>
+              )}
+
+              <button
+                onClick={handleGuestConnect}
+                disabled={guestConnecting || !publicShareInfo.online || isExpired}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-sm font-semibold shadow-lg shadow-sky-900/30 transition"
+              >
+                {guestConnecting ? (
+                  <>
+                    <RefreshCw className="w-4 h-4 animate-spin" />
+                    正在建立安全通道...
+                  </>
+                ) : !publicShareInfo.online ? (
+                  '目标设备当前离线'
+                ) : isExpired ? (
+                  '链接已过期'
+                ) : (
+                  <>
+                    <Monitor className="w-4 h-4" />
+                    进入远程画面
+                  </>
+                )}
+              </button>
+            </div>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
   if (authLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-[#090d16] text-slate-400 gap-3">
@@ -803,6 +1076,9 @@ export default function App() {
             {(
               [
                 { id: 'devices', label: '设备管理', icon: Laptop },
+                { id: 'wall', label: '监控墙', icon: LayoutGrid },
+                { id: 'sync', label: '文件同步', icon: FolderSync },
+                { id: 'ops', label: '运维中心', icon: Wrench },
                 { id: 'forwards', label: '端口穿透 (FRP)', icon: Network },
                 { id: 'services', label: '子服务域名', icon: Globe },
                 { id: 'relays', label: '中继与设置', icon: Server },
@@ -865,8 +1141,42 @@ export default function App() {
             }}
             onUpdateDevice={handleUpdateDevice}
             onDeleteDevice={handleDeleteDevice}
+            onWakeDevice={handleWakeDevice}
+            onShareDevice={(dev) => openShareModal(dev)}
+            onPowerAction={handlePowerAction}
             onToast={showToast}
           />
+        )}
+
+        {tab === 'wall' && (
+          <Suspense fallback={PanelFallback}>
+            <MonitorWallPanel
+              devices={devices}
+              onRefreshDevices={loadDevices}
+              onConnect={(dev, mode) => openSessionInNewTab(dev, mode)}
+              onShareDevice={(dev) => openShareModal(dev)}
+              onWakeDevice={handleWakeDevice}
+              onPowerAction={handlePowerAction}
+              onToast={showToast}
+            />
+          </Suspense>
+        )}
+
+        {tab === 'sync' && (
+          <Suspense fallback={PanelFallback}>
+            <SyncPanel devices={devices} onToast={showToast} />
+          </Suspense>
+        )}
+
+        {tab === 'ops' && (
+          <Suspense fallback={PanelFallback}>
+            <FleetOpsPanel
+              devices={devices}
+              onOpenShareModal={(dev) => openShareModal(dev)}
+              shareRefreshSignal={shareRefreshSignal}
+              onToast={showToast}
+            />
+          </Suspense>
         )}
 
         {tab === 'forwards' && (
@@ -948,6 +1258,22 @@ export default function App() {
               loadDevices();
             }}
             onDeployed={() => loadDevices()}
+          />
+        </Suspense>
+      )}
+
+      {shareModalOpen && (
+        <Suspense fallback={null}>
+          <ShareModal
+            open={shareModalOpen}
+            device={shareModalDevice}
+            devices={devices}
+            onClose={() => {
+              setShareModalOpen(false);
+              setShareModalDevice(null);
+            }}
+            onCreated={() => setShareRefreshSignal((n) => n + 1)}
+            onToast={showToast}
           />
         </Suspense>
       )}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"log"
@@ -390,6 +391,156 @@ func main() {
 		handleWebRDPWS(w, r, hub, *guacdAddr, *relaySecret)
 	})
 
+	// Generic synchronous Agent RPC (File Sync, WoL, Power, Snapshot, etc.)
+	mux.HandleFunc("/internal/agent-rpc", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternalPost(w, r, 4<<20) {
+			return
+		}
+		var body struct {
+			DeviceID   string          `json:"device_id"`
+			Type       string          `json:"type"`
+			Payload    json.RawMessage `json:"payload"`
+			TimeoutSec int             `json:"timeout_sec"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"ok":false,"error":"invalid request body"}`, http.StatusBadRequest)
+			return
+		}
+		if body.DeviceID == "" || strings.TrimSpace(body.Type) == "" {
+			http.Error(w, `{"ok":false,"error":"missing device_id or type"}`, http.StatusBadRequest)
+			return
+		}
+		timeoutSec := body.TimeoutSec
+		if timeoutSec == 0 {
+			timeoutSec = 25
+		} else if timeoutSec < 1 {
+			timeoutSec = 1
+		} else if timeoutSec > 120 {
+			timeoutSec = 120
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), time.Duration(timeoutSec)*time.Second)
+		defer cancel()
+
+		res, err := hub.CallAgentRPC(ctx, body.DeviceID, body.Type, body.Payload)
+		w.Header().Set("Content-Type", "application/json")
+		if err != nil {
+			status := http.StatusBadGateway
+			errMsg := err.Error()
+			switch {
+			case errors.Is(err, ErrDeviceOffline):
+				status = http.StatusNotFound
+			case errors.Is(err, context.DeadlineExceeded):
+				status = http.StatusGatewayTimeout
+				errMsg = "agent rpc timeout"
+			}
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"ok":    false,
+				"error": errMsg,
+			})
+			return
+		}
+		if len(res) == 0 {
+			res = json.RawMessage("null")
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"ok":     true,
+			"result": res,
+		})
+	})
+
+	// Cross-device clipboard sync relay endpoints
+	mux.HandleFunc("/internal/clipboard/config", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternalPost(w, r, 1<<20) {
+			return
+		}
+		var body struct {
+			OwnerID   string   `json:"owner_id"`
+			Enabled   bool     `json:"enabled"`
+			DeviceIDs []string `json:"device_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"ok":false,"error":"invalid request body"}`, http.StatusBadRequest)
+			return
+		}
+		if body.OwnerID == "" {
+			http.Error(w, `{"ok":false,"error":"missing owner_id"}`, http.StatusBadRequest)
+			return
+		}
+		notified := hub.SetClipboardConfig(body.OwnerID, body.Enabled, body.DeviceIDs)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"ok":       true,
+			"enabled":  body.Enabled,
+			"notified": notified,
+		})
+	})
+
+	mux.HandleFunc("/internal/clipboard/history", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternal(w, r) {
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, `{"ok":false,"error":"method not allowed"}`, http.StatusMethodNotAllowed)
+			return
+		}
+		ownerID := strings.TrimSpace(r.URL.Query().Get("owner_id"))
+		if ownerID == "" {
+			http.Error(w, `{"ok":false,"error":"missing owner_id"}`, http.StatusBadRequest)
+			return
+		}
+		items, enabled, deviceIDs := hub.GetClipboardHistory(ownerID)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"ok":         true,
+			"items":      items,
+			"enabled":    enabled,
+			"device_ids": deviceIDs,
+		})
+	})
+
+	mux.HandleFunc("/internal/clipboard/push", func(w http.ResponseWriter, r *http.Request) {
+		if !requireInternalPost(w, r, 1<<20) {
+			return
+		}
+		var body struct {
+			OwnerID          string   `json:"owner_id"`
+			Text             string   `json:"text"`
+			Hash             string   `json:"hash"`
+			FromName         string   `json:"from_name"`
+			SourceDeviceName string   `json:"source_device_name"`
+			DeviceIDs        []string `json:"device_ids"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"ok":false,"error":"invalid request body"}`, http.StatusBadRequest)
+			return
+		}
+		if body.OwnerID == "" || body.Text == "" {
+			http.Error(w, `{"ok":false,"error":"missing owner_id or text"}`, http.StatusBadRequest)
+			return
+		}
+		fromName := strings.TrimSpace(body.FromName)
+		if fromName == "" {
+			fromName = strings.TrimSpace(body.SourceDeviceName)
+		}
+		pushed, entry := hub.PushClipboardFromWeb(body.OwnerID, body.Text, body.Hash, fromName, body.DeviceIDs)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"ok":     true,
+			"pushed": pushed,
+			"count":  len(pushed),
+			"entry":  entry,
+		})
+	})
+
+	// Streaming file sync bridge (agent-to-agent chunked transfer with backpressure)
+	mux.HandleFunc("/sync-transfer", func(w http.ResponseWriter, r *http.Request) {
+		handleSyncTransfer(w, r, hub, *relaySecret)
+	})
+	mux.HandleFunc("/_cf_remote/sync-transfer", func(w http.ResponseWriter, r *http.Request) {
+		handleSyncTransfer(w, r, hub, *relaySecret)
+	})
+
 	// Agent WebSocket endpoint
 	mux.HandleFunc("/ws/agent", func(w http.ResponseWriter, r *http.Request) {
 		token := r.URL.Query().Get("token")
@@ -415,6 +566,7 @@ func main() {
 		agent := &AgentConn{
 			DeviceID:    ticket.DeviceID,
 			OwnerID:     ticket.OwnerID,
+			Name:        ticket.Name,
 			Conn:        conn,
 			ConnectedAt: now,
 			LastSeen:    now,
@@ -478,6 +630,24 @@ func main() {
 				if msg.ReqID != "" {
 					hub.HandleJumpDeployMsg(agent.DeviceID, msg)
 				}
+			case "clipboard_push":
+				hub.HandleAgentClipboardPush(agent.DeviceID, msg.Payload)
+			case "sync_manifest_res", "sync_grant_res", "sync_exec_res", "sync_file_ack", "wol_res", "power_res", "snapshot_res":
+				if msg.ReqID != "" {
+					payload := msg.Payload
+					if len(payload) == 0 && msg.Error != "" {
+						payload, _ = json.Marshal(map[string]interface{}{"ok": false, "error": msg.Error})
+					}
+					hub.DeliverRPCResult(msg.ReqID, payload)
+				}
+			default:
+				if msg.ReqID != "" && strings.HasSuffix(msg.Type, "_res") {
+					payload := msg.Payload
+					if len(payload) == 0 && msg.Error != "" {
+						payload, _ = json.Marshal(map[string]interface{}{"ok": false, "error": msg.Error})
+					}
+					hub.DeliverRPCResult(msg.ReqID, payload)
+				}
 			}
 		}
 	})
@@ -505,6 +675,7 @@ func main() {
 		if mode == "" {
 			mode = "full"
 		}
+		// Never upgrade read-only guest "view" tickets; preserve exact signed mode.
 		cl := &ClientConn{
 			SessionID:   ticket.SessionID,
 			DeviceID:    ticket.DeviceID,
@@ -558,7 +729,12 @@ func main() {
 			}
 			_ = conn.SetReadDeadline(time.Now().Add(90 * time.Second))
 			switch msg.Type {
-			case "offer", "answer", "ice", "term_open", "term_open_ssh", "term_in", "term_resize", "term_close":
+			case "offer", "answer", "ice":
+				hub.ForwardToAgent(cl.SessionID, cl.DeviceID, msg)
+			case "term_open", "term_open_ssh", "term_in", "term_resize", "term_close":
+				if cl.Mode == "view" {
+					continue
+				}
 				hub.ForwardToAgent(cl.SessionID, cl.DeviceID, msg)
 			case "heartbeat":
 			}

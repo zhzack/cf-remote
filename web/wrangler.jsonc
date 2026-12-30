@@ -49,6 +49,11 @@
       "pattern": "remote.b1uegrey.xyz",
       "custom_domain": true
     }
-  ]
+  ],
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  }
 }
 

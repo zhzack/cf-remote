@@ -341,6 +341,22 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 	done := make(chan struct{})
 	defer close(done)
 
+	globalClipboardSync.StartPoller(sendSig, done)
+
+	// Dedicated FIFO queue for incoming Relay-bridged sync file chunks so seq ordering is strictly preserved
+	// without stalling the WebSocket reader loop.
+	syncRecvCh := make(chan SignalMessage, 64)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			case sm := <-syncRecvCh:
+				HandleSyncFileRecv(sm.ReqID, sm.Payload, sendSig)
+			}
+		}
+	}()
+
 	go func() {
 		hb := time.NewTicker(20 * time.Second)
 		defer hb.Stop()
@@ -479,6 +495,36 @@ func serveRelayConnection(conn *websocket.Conn, deviceID, controlURL string, sto
 
 		case "ssh_deploy_task":
 			go HandleJumpSSHDeployTask(msg.ReqID, msg.Payload, sendSig)
+
+		case "wol_send":
+			go HandleWoLSend(msg.ReqID, msg.Payload, sendSig)
+
+		case "power_action":
+			go HandlePowerAction(msg.ReqID, msg.Payload, sendSig)
+
+		case "snapshot", "snapshot_req":
+			go HandleSnapshot(msg.ReqID, msg.Payload, sendSig)
+
+		case "clipboard_config":
+			HandleClipboardConfig(msg.Payload)
+
+		case "clipboard_sync":
+			HandleClipboardSync(msg.Payload)
+
+		case "sync_manifest":
+			go HandleSyncManifest(msg.ReqID, msg.Payload, sendSig)
+
+		case "sync_grant":
+			go HandleSyncGrant(msg.ReqID, msg.Payload, sendSig)
+
+		case "sync_exec":
+			go HandleSyncExec(msg.ReqID, msg.Payload, sendSig)
+
+		case "sync_file_recv":
+			select {
+			case syncRecvCh <- msg:
+			case <-done:
+			}
 
 		case "update_agent":
 			var p struct {

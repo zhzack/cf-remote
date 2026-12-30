@@ -186,6 +186,8 @@ func StartLANFingerprintServer(deviceID, controlURL string) {
 		})
 	})
 
+	RegisterSyncHTTPHandlers(mux, deviceID)
+
 	log.Printf("[LAN] Fingerprint server listening on :%d (cors=%s)", GetLANServerPort(), allowedOrigin)
 	go func() {
 		_ = http.Serve(ln, mux)

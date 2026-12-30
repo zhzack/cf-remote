@@ -21,14 +21,21 @@ type Ticket struct {
 	UserID     string      `json:"user_id,omitempty"`
 	SessionID  string      `json:"session_id,omitempty"`
 	Name       string      `json:"name,omitempty"`
-	Mode       string      `json:"mode,omitempty"` // "full" | "terminal" | "desktop" | "tcp_p2p" | "vnc_p2p"
+	Mode       string      `json:"mode,omitempty"` // "full" | "terminal" | "desktop" | "tcp_p2p" | "vnc_p2p" | "view"
 	Port       int         `json:"port,omitempty"`
 	ICEServers interface{} `json:"ice_servers,omitempty"`
 	Exp        int64       `json:"exp"`
 }
 
-func VerifyTicket(token string, secret string) (*Ticket, error) {
-	parts := strings.Split(token, ".")
+type SyncTransferToken struct {
+	Kind        string `json:"kind"` // "sync_transfer"
+	SrcDeviceID string `json:"src_device_id"`
+	DstDeviceID string `json:"dst_device_id"`
+	Exp         int64  `json:"exp"`
+}
+
+func verifyHMACPayload(token string, secret string) ([]byte, error) {
+	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) != 2 {
 		return nil, errors.New("invalid token format")
 	}
@@ -38,7 +45,7 @@ func VerifyTicket(token string, secret string) (*Ticket, error) {
 	mac.Write([]byte(payloadB64))
 	expectedSig := mac.Sum(nil)
 
-	gotSig, err := base64.RawURLEncoding.DecodeString(sigB64)
+	gotSig, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(sigB64, "="))
 	if err != nil {
 		return nil, errors.New("invalid signature encoding")
 	}
@@ -46,14 +53,44 @@ func VerifyTicket(token string, secret string) (*Ticket, error) {
 		return nil, errors.New("invalid token signature")
 	}
 
-	raw, err := base64.RawURLEncoding.DecodeString(payloadB64)
+	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimRight(payloadB64, "="))
 	if err != nil {
 		return nil, errors.New("invalid payload encoding")
+	}
+	return raw, nil
+}
+
+func VerifyTicket(token string, secret string) (*Ticket, error) {
+	raw, err := verifyHMACPayload(token, secret)
+	if err != nil {
+		return nil, err
 	}
 
 	var t Ticket
 	if err := json.Unmarshal(raw, &t); err != nil {
 		return nil, errors.New("invalid payload json")
+	}
+	if t.Exp <= time.Now().Unix() {
+		return nil, errors.New("token expired")
+	}
+	return &t, nil
+}
+
+func VerifySyncTransferToken(token string, secret string) (*SyncTransferToken, error) {
+	raw, err := verifyHMACPayload(token, secret)
+	if err != nil {
+		return nil, err
+	}
+
+	var t SyncTransferToken
+	if err := json.Unmarshal(raw, &t); err != nil {
+		return nil, errors.New("invalid payload json")
+	}
+	if t.Kind != "sync_transfer" {
+		return nil, errors.New("invalid token kind")
+	}
+	if t.DstDeviceID == "" {
+		return nil, errors.New("missing dst_device_id")
 	}
 	if t.Exp <= time.Now().Unix() {
 		return nil, errors.New("token expired")

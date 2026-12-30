@@ -81,6 +81,7 @@ export interface DeviceRow {
   ip_local: string;
   public_ip: string;
   lan_ips_json: string;
+  mac_addresses_json?: string;
   lan_port: number;
   ssh_port: number;
   has_display: number;
@@ -152,6 +153,7 @@ export interface SysInfoPayload {
   cpu_cores?: number;
   ip_local?: string;
   lan_ips?: string[];
+  mac_addresses?: string[];
   lan_port?: number;
   ssh_port?: number;
   has_display?: boolean;
@@ -161,4 +163,140 @@ export interface SysInfoPayload {
   screens?: ScreenDesc[];
   hardware?: HardwareInfo;
   agent_version?: string;
+}
+
+export interface SyncJobRow {
+  id: string;
+  user_id: string;
+  name: string;
+  src_device_id: string;
+  src_path: string;
+  dst_device_id: string;
+  dst_path: string;
+  mode: string;
+  excludes_json: string;
+  schedule: string;
+  backup_trash: number;
+  delete_extra: number;
+  enabled: number;
+  last_run_at: number;
+  last_status: string;
+  last_summary: string;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface SyncRunRow {
+  id: string;
+  job_id: string;
+  user_id: string;
+  src_device_id: string;
+  dst_device_id: string;
+  src_path: string;
+  dst_path: string;
+  trigger: string;
+  status: string;
+  files_copied: number;
+  files_deleted: number;
+  bytes_transferred: number;
+  transport: string;
+  duration_ms: number;
+  error_text: string;
+  details_json: string;
+  started_at: number;
+  finished_at: number;
+}
+
+export interface ClipboardSettingsRow {
+  user_id: string;
+  enabled: number;
+  device_ids_json: string;
+  updated_at: number;
+}
+
+export interface ClipboardHistoryRow {
+  id: string;
+  user_id: string;
+  source_device_id: string;
+  source_device_name: string;
+  text_content: string;
+  text_hash: string;
+  created_at: number;
+}
+
+export interface AlertRuleRow {
+  id: string;
+  user_id: string;
+  name: string;
+  device_id: string;
+  metric: string;
+  threshold: number;
+  webhook_url: string;
+  webhook_type: string;
+  cooldown_min: number;
+  enabled: number;
+  last_triggered_at: number;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface AlertEventRow {
+  id: string;
+  rule_id: string;
+  user_id: string;
+  device_id: string;
+  device_name: string;
+  metric: string;
+  value: number;
+  threshold: number;
+  message: string;
+  webhook_ok: number;
+  webhook_status: number;
+  created_at: number;
+}
+
+export interface FleetTaskRow {
+  id: string;
+  user_id: string;
+  name: string;
+  cmd: string;
+  shell: string;
+  cwd: string;
+  timeout_sec: number;
+  device_ids_json: string;
+  total_count: number;
+  ok_count: number;
+  fail_count: number;
+  duration_ms: number;
+  created_at: number;
+}
+
+export interface FleetTaskResultRow {
+  id: string;
+  task_id: string;
+  device_id: string;
+  device_name: string;
+  ok: number;
+  exit_code: number;
+  stdout: string;
+  stderr: string;
+  error_text: string;
+  duration_ms: number;
+  created_at: number;
+}
+
+export interface ShareLinkRow {
+  id: string;
+  user_id: string;
+  device_id: string;
+  token_hash: string;
+  token_prefix: string;
+  permission: string;
+  label: string;
+  max_uses: number;
+  use_count: number;
+  revoked: number;
+  expires_at: number;
+  last_used_at: number;
+  created_at: number;
 }

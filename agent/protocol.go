@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 )
 
-var AgentVersion = "0.6.1"
+var AgentVersion = "0.7.0"
 
 type SignalMessage struct {
 	Type      string          `json:"type"`
@@ -61,6 +61,7 @@ type SysInfo struct {
 	CPUCores     int           `json:"cpu_cores"`
 	IPLocal      string        `json:"ip_local"`
 	LANIPs       []string      `json:"lan_ips"`
+	MACAddresses []string      `json:"mac_addresses,omitempty"`
 	LANPort      int           `json:"lan_port"`
 	SSHPort      int           `json:"ssh_port"`
 	HasVNC       bool          `json:"has_vnc"`

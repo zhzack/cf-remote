@@ -25,6 +25,7 @@ import {
   Video,
   VideoOff,
   FolderOpen,
+  Eye,
   EyeOff,
   Shield,
   Upload,
@@ -58,6 +59,8 @@ interface Props {
   ticket: ConnectTicketResponse;
   initialDisplay?: number;
   initialInputOnly?: boolean;
+  readOnly?: boolean;
+  guestBanner?: { label?: string; expiresAt: number };
   onExit: () => void;
 }
 
@@ -121,8 +124,21 @@ export const RemoteDesktop: React.FC<Props> = ({
   ticket,
   initialDisplay = 0,
   initialInputOnly = false,
+  readOnly = false,
+  guestBanner,
   onExit,
 }) => {
+  const readOnlyRef = useRef<boolean>(Boolean(readOnly));
+  readOnlyRef.current = Boolean(readOnly);
+  const [guestNow, setGuestNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    if (!guestBanner) return;
+    const t = window.setInterval(() => setGuestNow(Date.now()), 30000);
+    return () => window.clearInterval(t);
+  }, [guestBanner]);
+  const guestRemainingMinutes = guestBanner
+    ? Math.max(0, Math.ceil((guestBanner.expiresAt - guestNow) / 60000))
+    : 0;
   const [route, setRoute] = useState<ConnectionRoute>('connecting');
   const [statusText, setStatusText] = useState('正在初始化连接...');
   const [errorMsg, setErrorMsg] = useState('');
@@ -139,7 +155,7 @@ export const RemoteDesktop: React.FC<Props> = ({
   });
   const [screens, setScreens] = useState<ScreenDesc[]>(ticket.device.screens || []);
   const [activeView, setActiveView] = useState<'desktop' | 'terminal' | 'split'>(
-    ticket.mode === 'terminal' || ticket.mode === 'ssh' ? 'terminal' : 'desktop'
+    !readOnly && (ticket.mode === 'terminal' || ticket.mode === 'ssh') ? 'terminal' : 'desktop'
   );
   const activeViewRef = useRef<'desktop' | 'terminal' | 'split'>(activeView);
   activeViewRef.current = activeView;
@@ -181,7 +197,7 @@ export const RemoteDesktop: React.FC<Props> = ({
   };
 
   // Input-Only KVM Mode (zero video traffic, pure mouse & keyboard control)
-  const [inputOnly, setInputOnly] = useState<boolean>(Boolean(initialInputOnly));
+  const [inputOnly, setInputOnly] = useState<boolean>(!readOnly && Boolean(initialInputOnly));
   const inputOnlyRef = useRef<boolean>(inputOnly);
   inputOnlyRef.current = inputOnly;
   const [kvmSensitivity, setKvmSensitivity] = useState<number>(() => {
@@ -280,7 +296,7 @@ export const RemoteDesktop: React.FC<Props> = ({
   statsRef.current = stats;
 
   // Input control capture / release state (hotkey: Ctrl + Alt + Q)
-  const [controlCaptured, setControlCaptured] = useState<boolean>(ticket.mode === 'full');
+  const [controlCaptured, setControlCaptured] = useState<boolean>(!readOnly && ticket.mode === 'full');
   const controlCapturedRef = useRef<boolean>(controlCaptured);
   controlCapturedRef.current = controlCaptured;
 
@@ -363,6 +379,10 @@ export const RemoteDesktop: React.FC<Props> = ({
   };
 
   const toggleCaptureControl = (force?: boolean) => {
+    if (readOnlyRef.current) {
+      setControlCaptured(false);
+      return;
+    }
     const next = force !== undefined ? force : !controlCapturedRef.current;
     setControlCaptured(next);
     if (!next) {
@@ -447,7 +467,7 @@ export const RemoteDesktop: React.FC<Props> = ({
         return;
       }
 
-      if (!controlCapturedRef.current || activeViewRef.current === 'terminal') return;
+      if (readOnlyRef.current || !controlCapturedRef.current || activeViewRef.current === 'terminal') return;
       if (isTypingField(e.target) || isTypingField(document.activeElement)) return;
 
       e.preventDefault();
@@ -471,7 +491,7 @@ export const RemoteDesktop: React.FC<Props> = ({
         return;
       }
       if (showFileManagerRef.current) return;
-      if (!controlCapturedRef.current || activeViewRef.current === 'terminal') return;
+      if (readOnlyRef.current || !controlCapturedRef.current || activeViewRef.current === 'terminal') return;
       if (isTypingField(e.target) || isTypingField(document.activeElement)) return;
 
       e.preventDefault();
@@ -1100,7 +1120,7 @@ export const RemoteDesktop: React.FC<Props> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
-    if (!controlCapturedRef.current) return;
+    if (readOnlyRef.current || !controlCapturedRef.current) return;
     const now = performance.now();
     // 125Hz responsive mouse polling (8ms), backing off only if control channel buffer builds up
     const minInterval = (clientRef.current?.getControlBufferedAmount() || 0) > 4096 ? 24 : 8;
@@ -1118,6 +1138,7 @@ export const RemoteDesktop: React.FC<Props> = ({
 
   const handleMouseDown = (e: React.MouseEvent) => {
     e.preventDefault();
+    if (readOnlyRef.current) return;
     if (!controlCapturedRef.current) {
       toggleCaptureControl(true);
       return;
@@ -1128,14 +1149,14 @@ export const RemoteDesktop: React.FC<Props> = ({
   };
 
   const handleMouseUp = (e: React.MouseEvent) => {
-    if (!controlCapturedRef.current) return;
+    if (readOnlyRef.current || !controlCapturedRef.current) return;
     e.preventDefault();
     const pt = getNormalizedCoords(e.clientX, e.clientY);
     if (pt) clientRef.current?.sendMouseButton(mapButton(e.button), false, pt.x, pt.y);
   };
 
   const handleWheel = (e: React.WheelEvent) => {
-    if (!controlCapturedRef.current) return;
+    if (readOnlyRef.current || !controlCapturedRef.current) return;
     e.preventDefault();
     const dy = e.deltaY > 0 ? -120 : e.deltaY < 0 ? 120 : 0;
     const dx = e.deltaX > 0 ? 120 : e.deltaX < 0 ? -120 : 0;
@@ -1143,6 +1164,7 @@ export const RemoteDesktop: React.FC<Props> = ({
   };
 
   const updateVirtualCursor = (nx: number, ny: number) => {
+    if (readOnlyRef.current) return;
     const cx = Math.min(1, Math.max(0, nx));
     const cy = Math.min(1, Math.max(0, ny));
     virtualCursorRef.current = { x: cx, y: cy };
@@ -1151,7 +1173,7 @@ export const RemoteDesktop: React.FC<Props> = ({
   };
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    if (!controlCapturedRef.current) return;
+    if (readOnlyRef.current || !controlCapturedRef.current) return;
     setShowMobileBar(true);
     const ts = touchStateRef.current;
     if (ts.longPressTimer) {
@@ -1209,7 +1231,7 @@ export const RemoteDesktop: React.FC<Props> = ({
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (!controlCapturedRef.current) return;
+    if (readOnlyRef.current || !controlCapturedRef.current) return;
     const ts = touchStateRef.current;
     const el = usingH264 ? videoRef.current : canvasRef.current;
     const rect = el?.getBoundingClientRect();
@@ -1252,7 +1274,7 @@ export const RemoteDesktop: React.FC<Props> = ({
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (!controlCapturedRef.current) return;
+    if (readOnlyRef.current || !controlCapturedRef.current) return;
     const ts = touchStateRef.current;
     if (ts.longPressTimer) {
       window.clearTimeout(ts.longPressTimer);
@@ -1661,6 +1683,21 @@ export const RemoteDesktop: React.FC<Props> = ({
             {badge.text}
           </span>
 
+          {(readOnly || guestBanner) && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-medium ${
+                readOnly
+                  ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                  : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+              }`}
+            >
+              <Eye className="w-3 h-3" />
+              {readOnly ? '访客仅观看模式' : '访客控制会话'}
+              {guestBanner?.label ? ` · ${guestBanner.label}` : ''}
+              {guestBanner ? ` · 剩余 ${guestRemainingMinutes} 分钟` : ''}
+            </span>
+          )}
+
           {/* Direct multi-monitor switcher + open monitor in new tab/window */}
           {activeView !== 'terminal' && screens.length > 1 && (
             <div className="inline-flex items-center gap-1 rounded-lg bg-slate-900/90 p-0.5 border border-slate-700/80">
@@ -1726,7 +1763,7 @@ export const RemoteDesktop: React.FC<Props> = ({
         {/* Right tools */}
         <div className="flex items-center gap-1.5 shrink-0">
           {/* Prominent Input-Only KVM Mode Toggle */}
-          {activeView !== 'terminal' && (
+          {!readOnly && activeView !== 'terminal' && (
             <button
               onClick={() => toggleInputOnly()}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
@@ -1783,24 +1820,26 @@ export const RemoteDesktop: React.FC<Props> = ({
           )}
 
           {/* File Manager Drawer Toggle */}
-          <button
-            onClick={() => {
-              closeAllPopovers();
-              setShowFileManager((v) => !v);
-            }}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
-              showFileManager
-                ? 'border-sky-500/60 bg-sky-600 text-white shadow-sm'
-                : 'border-slate-700/80 bg-slate-800 hover:bg-slate-700 text-slate-200'
-            }`}
-            title="打开远端文件管理（浏览、双向传输、拖拽上传）"
-          >
-            <FolderOpen className={`w-3.5 h-3.5 ${showFileManager ? 'text-white' : 'text-sky-400'}`} />
-            <span>文件</span>
-          </button>
+          {!readOnly && (
+            <button
+              onClick={() => {
+                closeAllPopovers();
+                setShowFileManager((v) => !v);
+              }}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
+                showFileManager
+                  ? 'border-sky-500/60 bg-sky-600 text-white shadow-sm'
+                  : 'border-slate-700/80 bg-slate-800 hover:bg-slate-700 text-slate-200'
+              }`}
+              title="打开远端文件管理（浏览、双向传输、拖拽上传）"
+            >
+              <FolderOpen className={`w-3.5 h-3.5 ${showFileManager ? 'text-white' : 'text-sky-400'}`} />
+              <span>文件</span>
+            </button>
+          )}
 
           {/* Privacy Mode (Remote Black Screen) Toggle */}
-          {activeView !== 'terminal' && (
+          {!readOnly && activeView !== 'terminal' && (
             <button
               onClick={() => togglePrivacyMode()}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
@@ -1820,7 +1859,7 @@ export const RemoteDesktop: React.FC<Props> = ({
           )}
 
           {/* Capture / Release Control button (Ctrl+Alt+Q) */}
-          {activeView !== 'terminal' && (
+          {!readOnly && activeView !== 'terminal' && (
             <button
               onClick={() => toggleCaptureControl()}
               className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
@@ -1894,7 +1933,7 @@ export const RemoteDesktop: React.FC<Props> = ({
           )}
 
           {/* View mode switcher */}
-          {ticket.device.has_display && (
+          {!readOnly && ticket.device.has_display && (
             <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800">
               <button
                 onClick={() => {
@@ -1932,20 +1971,22 @@ export const RemoteDesktop: React.FC<Props> = ({
           )}
 
           {/* Native OS Remote (RDP / VNC) button */}
-          <button
-            onClick={() => {
-              const next = !showNativeRemote;
-              closeAllPopovers();
-              setShowNativeRemote(next);
-            }}
-            className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
-            title="使用系统自带远程桌面（Windows RDP 3389 / macOS 屏幕共享 VNC 5900）"
-          >
-            <Laptop className="w-3.5 h-3.5 text-violet-400" />
-            <span className="hidden md:inline text-[11px]">系统原生远程</span>
-          </button>
+          {!readOnly && (
+            <button
+              onClick={() => {
+                const next = !showNativeRemote;
+                closeAllPopovers();
+                setShowNativeRemote(next);
+              }}
+              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
+              title="使用系统自带远程桌面（Windows RDP 3389 / macOS 屏幕共享 VNC 5900）"
+            >
+              <Laptop className="w-3.5 h-3.5 text-violet-400" />
+              <span className="hidden md:inline text-[11px]">系统原生远程</span>
+            </button>
+          )}
 
-          {activeView !== 'terminal' && (
+          {!readOnly && activeView !== 'terminal' && (
             <>
               <button
                 onClick={() => {
@@ -2489,6 +2530,7 @@ export const RemoteDesktop: React.FC<Props> = ({
           </div>
 
           {/* Privacy Mode control inside Settings */}
+          {!readOnly && (
           <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-2.5 space-y-1.5">
             <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-[11px] text-slate-200 font-medium">
@@ -2517,9 +2559,10 @@ export const RemoteDesktop: React.FC<Props> = ({
               </div>
             )}
           </div>
+          )}
 
           {/* Windows Temporary Physical Resolution Switching */}
-          {(ticket.device.os || '').toLowerCase() === 'windows' && (() => {
+          {!readOnly && (ticket.device.os || '').toLowerCase() === 'windows' && (() => {
             const curSc = screens[videoPreset.display] || screens[0];
             const curPhysW = physicalDisplayInfo?.width || curSc?.width || 0;
             const curPhysH = physicalDisplayInfo?.height || curSc?.height || 0;
@@ -2619,7 +2662,7 @@ export const RemoteDesktop: React.FC<Props> = ({
       {/* Main workspace */}
       <div
         onDragEnter={(e) => {
-          if (activeView === 'terminal' || showFileManager) return;
+          if (readOnly || activeView === 'terminal' || showFileManager) return;
           if (e.dataTransfer?.types?.includes('Files')) {
             e.preventDefault();
             desktopDragDepthRef.current += 1;
@@ -2627,20 +2670,20 @@ export const RemoteDesktop: React.FC<Props> = ({
           }
         }}
         onDragOver={(e) => {
-          if (activeView === 'terminal' || showFileManager) return;
+          if (readOnly || activeView === 'terminal' || showFileManager) return;
           if (e.dataTransfer?.types?.includes('Files')) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
           }
         }}
         onDragLeave={(e) => {
-          if (activeView === 'terminal' || showFileManager) return;
+          if (readOnly || activeView === 'terminal' || showFileManager) return;
           e.preventDefault();
           desktopDragDepthRef.current = Math.max(0, desktopDragDepthRef.current - 1);
           if (desktopDragDepthRef.current === 0) setDesktopDragOver(false);
         }}
         onDrop={(e) => {
-          if (activeView === 'terminal' || showFileManager) return;
+          if (readOnly || activeView === 'terminal' || showFileManager) return;
           e.preventDefault();
           desktopDragDepthRef.current = 0;
           setDesktopDragOver(false);
@@ -2795,8 +2838,19 @@ export const RemoteDesktop: React.FC<Props> = ({
             </div>
           )}
 
+        {/* Guest Read-Only Floating Top Badge when HUD is hidden */}
+        {readOnly && activeView !== 'terminal' && !effectiveHudShown && (
+          <div className="pointer-events-none absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-sky-400/50 bg-[#0b1526]/90 px-3 py-1 text-[11px] text-sky-200 shadow-xl backdrop-blur">
+            <Eye className="w-3.5 h-3.5 text-sky-400" />
+            <span>
+              访客仅观看模式
+              {guestBanner ? ` · 剩余 ${guestRemainingMinutes} 分钟` : ''}
+            </span>
+          </div>
+        )}
+
         {/* Released control floating banner */}
-        {activeView !== 'terminal' && isConnected && !controlCaptured && (
+        {!readOnly && activeView !== 'terminal' && isConnected && !controlCaptured && (
           <div
             onClick={() => toggleCaptureControl(true)}
             className="absolute top-3 left-1/2 -translate-x-1/2 z-30 cursor-pointer inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-amber-950/90 px-4 py-1.5 text-xs text-amber-200 shadow-xl backdrop-blur hover:bg-amber-900/90 transition"
@@ -3119,7 +3173,7 @@ export const RemoteDesktop: React.FC<Props> = ({
       </div>
 
       {/* Mobile Touch Control Bar (Touchpad/Direct switch + Left/Right/DoubleClick + Keyboard + Shortcuts) */}
-      {activeView !== 'terminal' && showMobileBar && (
+      {!readOnly && activeView !== 'terminal' && showMobileBar && (
         <div className="border-t border-slate-800 bg-[#0d1424] px-2.5 py-2 space-y-2 shrink-0">
           {showMobileKb && (
             <form onSubmit={sendMobileText} className="flex items-center gap-2">
@@ -3217,14 +3271,16 @@ export const RemoteDesktop: React.FC<Props> = ({
         </div>
       )}
       {/* Slide-over Remote File Manager Drawer */}
-      <FileManagerDrawer
-        open={showFileManager}
-        onClose={() => setShowFileManager(false)}
-        client={rtcClient}
-        filesReady={filesReady}
-        deviceName={ticket.device.name}
-        isWindowsHint={(ticket.device.os || '').toLowerCase() === 'windows'}
-      />
+      {!readOnly && (
+        <FileManagerDrawer
+          open={showFileManager}
+          onClose={() => setShowFileManager(false)}
+          client={rtcClient}
+          filesReady={filesReady}
+          deviceName={ticket.device.name}
+          isWindowsHint={(ticket.device.os || '').toLowerCase() === 'windows'}
+        />
+      )}
     </div>
   );
 };

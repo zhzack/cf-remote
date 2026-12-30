@@ -54,6 +54,44 @@ func DetectAllLANIPs() []string {
 	return out
 }
 
+func isZeroHardwareAddr(hw net.HardwareAddr) bool {
+	for _, b := range hw {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func DetectMACAddresses() []string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	upMACs := make([]string, 0, 4)
+	otherMACs := make([]string, 0, 4)
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if len(iface.HardwareAddr) != 6 || isZeroHardwareAddr(iface.HardwareAddr) {
+			continue
+		}
+		mac := strings.ToLower(iface.HardwareAddr.String())
+		if seen[mac] {
+			continue
+		}
+		seen[mac] = true
+		if iface.Flags&net.FlagUp != 0 {
+			upMACs = append(upMACs, mac)
+		} else {
+			otherMACs = append(otherMACs, mac)
+		}
+	}
+	return append(upMACs, otherMACs...)
+}
+
 func DetectLocalPortOpen(port int) bool {
 	c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), 250*time.Millisecond)
 	if err == nil {
@@ -199,6 +237,7 @@ func CollectSysInfo() SysInfo {
 		CPUCores:     runtime.NumCPU(),
 		IPLocal:      DetectLocalIP(),
 		LANIPs:       DetectAllLANIPs(),
+		MACAddresses: DetectMACAddresses(),
 		LANPort:      GetLANServerPort(),
 		SSHPort:      DetectLocalSSHPort(),
 		HasVNC:       DetectLocalPortOpen(5900),

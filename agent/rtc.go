@@ -38,22 +38,35 @@ type PeerSession struct {
 	moveInputCh chan ControlMessage
 }
 
+func (ps *PeerSession) isViewOnly() bool {
+	return strings.EqualFold(strings.TrimSpace(ps.Mode), "view")
+}
+
 func (ps *PeerSession) allowsDesktop() bool {
 	m := strings.ToLower(strings.TrimSpace(ps.Mode))
-	return m == "" || m == "desktop" || m == "full" || m == "kvm" || m == "input"
+	return m == "" || m == "desktop" || m == "full" || m == "kvm" || m == "input" || m == "view"
 }
 
 func (ps *PeerSession) allowsTerminal() bool {
+	if ps.isViewOnly() {
+		return false
+	}
 	m := strings.ToLower(strings.TrimSpace(ps.Mode))
 	return m == "" || m == "desktop" || m == "full" || m == "kvm" || m == "input" || m == "terminal" || m == "ssh"
 }
 
 func (ps *PeerSession) allowsTCPTunnel() bool {
+	if ps.isViewOnly() {
+		return false
+	}
 	m := strings.ToLower(strings.TrimSpace(ps.Mode))
 	return m == "tcp_p2p" || m == "vnc_p2p"
 }
 
 func (ps *PeerSession) allowsFiles() bool {
+	if ps.isViewOnly() {
+		return false
+	}
 	m := strings.ToLower(strings.TrimSpace(ps.Mode))
 	return m == "" || m == "desktop" || m == "full" || m == "kvm" || m == "input" || m == "terminal" || m == "ssh" || m == "files"
 }
@@ -457,6 +470,15 @@ func (ps *PeerSession) handleControlMessage(raw []byte) {
 	if kind == "" {
 		kind = msg.Type
 	}
+	if ps.isViewOnly() {
+		switch kind {
+		case "ping", "video_cfg", "video_config", "audio_config", "audio_cfg":
+			// allowed in read-only guest view mode
+		default:
+			// strictly drop mouse_move, mouse_btn, mouse_wheel, key, hotkey, clipboard_set, privacy_mode, display_mode, etc.
+			return
+		}
+	}
 	switch kind {
 	case "ping":
 		ps.sendControl(map[string]interface{}{"t": "pong", "ts": msg.TS})
@@ -783,7 +805,7 @@ func (ps *PeerSession) Close() {
 	ps.mu.Unlock()
 
 	// CRITICAL SAFETY: always restore host privacy screen & physical display resolution when a desktop session closes
-	if ps.allowsDesktop() {
+	if ps.allowsDesktop() && !ps.isViewOnly() {
 		CleanupPrivacyMode()
 		_, _ = RestorePhysicalDisplayMode()
 	}

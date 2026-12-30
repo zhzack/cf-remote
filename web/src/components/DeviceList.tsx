@@ -21,6 +21,11 @@ import {
   ArrowUpCircle,
   Info,
   Keyboard,
+  Share2,
+  Power,
+  Moon,
+  RotateCcw,
+  PowerOff,
 } from 'lucide-react';
 import { DeviceItem, HardwareInfo } from '../types';
 import { DeviceDetailModal } from './DeviceDetailModal';
@@ -46,6 +51,9 @@ interface Props {
     patch: { name?: string; slug?: string; group_name?: string; remark?: string; ssh_port?: number }
   ) => Promise<void>;
   onDeleteDevice: (id: string) => Promise<void>;
+  onWakeDevice?: (device: DeviceItem) => void | Promise<void>;
+  onShareDevice?: (device: DeviceItem) => void;
+  onPowerAction?: (device: DeviceItem, action: 'lock' | 'sleep' | 'reboot' | 'shutdown') => void | Promise<void>;
   onToast?: (msg: string) => void;
 }
 
@@ -132,6 +140,9 @@ export const DeviceList: React.FC<Props> = ({
   onOpenServices,
   onUpdateDevice,
   onDeleteDevice,
+  onWakeDevice,
+  onShareDevice,
+  onPowerAction,
   onToast,
 }) => {
   const [selectedGroup, setSelectedGroup] = useState<string>('全部');
@@ -144,9 +155,18 @@ export const DeviceList: React.FC<Props> = ({
   const [editSshPort, setEditSshPort] = useState(22);
   const [copiedId, setCopiedId] = useState('');
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [wakingId, setWakingId] = useState<string | null>(null);
+  const [powerMenuId, setPowerMenuId] = useState<string | null>(null);
   const [detailTarget, setDetailTarget] = useState<{ id: string; tab: 'hardware' | 'creds' } | null>(null);
   const [lanProbe, setLanProbe] = useState<Record<string, { ip: string; rtt_ms: number; self?: boolean }>>({});
   const lanProbeBackoffUntilRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (!powerMenuId) return;
+    const close = () => setPowerMenuId(null);
+    window.addEventListener('click', close);
+    return () => window.removeEventListener('click', close);
+  }, [powerMenuId]);
 
   // Real-time local LAN verification via loopback agent (http://127.0.0.1:18799/_rc_lan_probe),
   // which works cleanly from HTTPS pages AND even when Clash/VPN proxies hide the browser's WAN IP.
@@ -438,7 +458,7 @@ export const DeviceList: React.FC<Props> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0 relative">
                       <button
                         onClick={() => setDetailTarget({ id: d.id, tab: 'hardware' })}
                         className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/25 transition"
@@ -447,6 +467,65 @@ export const DeviceList: React.FC<Props> = ({
                         <Info className="w-3 h-3" />
                         详情
                       </button>
+                      {d.online && onShareDevice && (
+                        <button
+                          onClick={() => onShareDevice(d)}
+                          className="p-1.5 rounded-lg text-indigo-300 hover:text-indigo-200 hover:bg-indigo-500/15 transition"
+                          title="生成临时访客分享链接"
+                        >
+                          <Share2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {d.online && onPowerAction && (
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPowerMenuId((cur) => (cur === d.id ? null : d.id));
+                          }}
+                          className="p-1.5 rounded-lg text-slate-400 hover:text-amber-300 hover:bg-slate-800 transition"
+                          title="远程电源控制（锁屏/休眠/重启/关机）"
+                        >
+                          <Power className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      {powerMenuId === d.id && onPowerAction && (
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="absolute right-0 top-8 z-30 w-32 rounded-xl border border-slate-700 bg-[#111929] p-1.5 shadow-2xl space-y-0.5 text-xs"
+                        >
+                          {(
+                            [
+                              { id: 'lock', label: '锁屏', icon: Lock, danger: false },
+                              { id: 'sleep', label: '休眠', icon: Moon, danger: false },
+                              { id: 'reboot', label: '重启', icon: RotateCcw, danger: true },
+                              { id: 'shutdown', label: '关机', icon: PowerOff, danger: true },
+                            ] as const
+                          ).map((pa) => {
+                            const PIcon = pa.icon;
+                            return (
+                              <button
+                                key={pa.id}
+                                onClick={async () => {
+                                  setPowerMenuId(null);
+                                  const msg = pa.danger
+                                    ? `高危操作确认：确定要对设备「${d.name}」执行【${pa.label}】吗？`
+                                    : `确定要对设备「${d.name}」执行【${pa.label}】吗？`;
+                                  if (!window.confirm(msg)) return;
+                                  await onPowerAction(d, pa.id);
+                                }}
+                                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-[11px] text-left transition ${
+                                  pa.danger
+                                    ? 'text-rose-300 hover:bg-rose-500/15'
+                                    : 'text-slate-200 hover:bg-slate-800'
+                                }`}
+                              >
+                                <PIcon className="w-3.5 h-3.5" />
+                                {pa.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
                       <button
                         onClick={() => startEdit(d)}
                         className="p-1.5 rounded-lg text-slate-400 hover:text-slate-100 hover:bg-slate-800 transition"
@@ -599,6 +678,28 @@ export const DeviceList: React.FC<Props> = ({
 
                 {/* Action buttons (only show Native VNC when target device actually has port 5900 open!) */}
                 <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
+                  {!d.online && onWakeDevice && Boolean(d.mac_addresses?.length) && (
+                    <button
+                      disabled={wakingId === d.id}
+                      onClick={async () => {
+                        setWakingId(d.id);
+                        try {
+                          await onWakeDevice(d);
+                        } finally {
+                          setWakingId(null);
+                        }
+                      }}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-amber-500/45 bg-amber-500/15 hover:bg-amber-500/25 disabled:opacity-50 text-amber-300 text-xs font-semibold transition"
+                      title={`向 ${d.mac_addresses![0]} 发送 Wake-on-LAN 唤醒包`}
+                    >
+                      {wakingId === d.id ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Zap className="w-3.5 h-3.5" />
+                      )}
+                      ⚡ WoL 唤醒 ({d.mac_addresses![0]})
+                    </button>
+                  )}
                   {d.has_display && (
                     <>
                       <button

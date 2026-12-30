@@ -212,6 +212,23 @@ devicesRouter.get('/', requireAuth, async (c) => {
       } catch {}
       if (live?.sysinfo?.lan_ips?.length) lanIps = live.sysinfo.lan_ips;
 
+      let macAddresses: string[] = [];
+      try {
+        macAddresses = JSON.parse(row.mac_addresses_json || '[]');
+      } catch {}
+      if (live?.sysinfo?.mac_addresses?.length) {
+        macAddresses = live.sysinfo.mac_addresses;
+        const liveMacJson = JSON.stringify(macAddresses);
+        if (liveMacJson !== (row.mac_addresses_json || '[]')) {
+          c.executionCtx.waitUntil(
+            c.env.DB.prepare('UPDATE devices SET mac_addresses_json = ? WHERE id = ?')
+              .bind(liveMacJson, row.id)
+              .run()
+              .catch(() => {})
+          );
+        }
+      }
+
       const publicIp = live?.remote_addr || row.public_ip || '';
       const directMatch = samePublicNetwork(clientIp, publicIp);
       const localIp = live?.sysinfo?.ip_local || row.ip_local || '';
@@ -236,6 +253,7 @@ devicesRouter.get('/', requireAuth, async (c) => {
         hostname: live?.sysinfo?.hostname || row.hostname,
         ip_local: localIp,
         lan_ips: lanIps,
+        mac_addresses: macAddresses,
         lan_port: live?.sysinfo?.lan_port || row.lan_port || 0,
         ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
         ip_public: publicIp,
@@ -386,8 +404,8 @@ devicesRouter.post('/register', async (c) => {
 
   await c.env.DB.prepare(
     `INSERT INTO devices
-     (id, user_id, name, slug, group_name, remark, secret_hash, os, arch, hostname, ip_local, public_ip, lan_ips_json, lan_port, ssh_port, has_display, has_ffmpeg, screens_json, hardware_json, agent_version, last_seen_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     (id, user_id, name, slug, group_name, remark, secret_hash, os, arch, hostname, ip_local, public_ip, lan_ips_json, mac_addresses_json, lan_port, ssh_port, has_display, has_ffmpeg, screens_json, hardware_json, agent_version, last_seen_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   )
     .bind(
       deviceId,
@@ -402,6 +420,7 @@ devicesRouter.post('/register', async (c) => {
       sysinfo.ip_local || '',
       publicIp,
       JSON.stringify(sysinfo.lan_ips || []),
+      JSON.stringify(sysinfo.mac_addresses || []),
       sysinfo.lan_port || 0,
       sysinfo.ssh_port || 22,
       sysinfo.has_display === false ? 0 : 1,
@@ -459,9 +478,13 @@ devicesRouter.post('/agent-ticket', async (c) => {
   const sysinfo: SysInfoPayload | undefined = body.sysinfo;
   if (sysinfo) {
     const hardwareJson = sysinfo.hardware ? JSON.stringify(sysinfo.hardware) : row.hardware_json || '';
+    const macAddressesJson =
+      sysinfo.mac_addresses && sysinfo.mac_addresses.length > 0
+        ? JSON.stringify(sysinfo.mac_addresses)
+        : row.mac_addresses_json || '[]';
     await c.env.DB.prepare(
       `UPDATE devices
-       SET os = ?, arch = ?, hostname = ?, ip_local = ?, public_ip = ?, lan_ips_json = ?, lan_port = ?, ssh_port = ?, has_display = ?, has_vnc = ?, has_rdp = ?, has_ffmpeg = ?, screens_json = ?, hardware_json = ?, agent_version = ?, last_seen_at = ?, updated_at = ?
+       SET os = ?, arch = ?, hostname = ?, ip_local = ?, public_ip = ?, lan_ips_json = ?, mac_addresses_json = ?, lan_port = ?, ssh_port = ?, has_display = ?, has_vnc = ?, has_rdp = ?, has_ffmpeg = ?, screens_json = ?, hardware_json = ?, agent_version = ?, last_seen_at = ?, updated_at = ?
        WHERE id = ?`
     )
       .bind(
@@ -471,6 +494,7 @@ devicesRouter.post('/agent-ticket', async (c) => {
         sysinfo.ip_local || row.ip_local,
         publicIp,
         JSON.stringify(sysinfo.lan_ips || []),
+        macAddressesJson,
         sysinfo.lan_port || row.lan_port || 0,
         sysinfo.ssh_port || row.ssh_port || 22,
         sysinfo.has_display === false ? 0 : 1,
@@ -1479,6 +1503,23 @@ devicesRouter.get('/:id', requireAuth, async (c) => {
   } catch {}
   if (live?.sysinfo?.lan_ips?.length) lanIps = live.sysinfo.lan_ips;
 
+  let macAddresses: string[] = [];
+  try {
+    macAddresses = JSON.parse(row.mac_addresses_json || '[]');
+  } catch {}
+  if (live?.sysinfo?.mac_addresses?.length) {
+    macAddresses = live.sysinfo.mac_addresses;
+    const liveMacJson = JSON.stringify(macAddresses);
+    if (liveMacJson !== (row.mac_addresses_json || '[]')) {
+      c.executionCtx.waitUntil(
+        c.env.DB.prepare('UPDATE devices SET mac_addresses_json = ? WHERE id = ?')
+          .bind(liveMacJson, row.id)
+          .run()
+          .catch(() => {})
+      );
+    }
+  }
+
   const publicIp = live?.remote_addr || row.public_ip || '';
   const localIp = live?.sysinfo?.ip_local || row.ip_local || '';
   const sameLanHint = samePublicNetwork(clientIp, publicIp);
@@ -1497,6 +1538,7 @@ devicesRouter.get('/:id', requireAuth, async (c) => {
       hostname: live?.sysinfo?.hostname || row.hostname,
       ip_local: localIp,
       lan_ips: lanIps,
+      mac_addresses: macAddresses,
       lan_port: live?.sysinfo?.lan_port || row.lan_port || 0,
       ssh_port: live?.sysinfo?.ssh_port || row.ssh_port || 22,
       ip_public: publicIp,
