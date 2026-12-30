@@ -1,6 +1,9 @@
 # cf-remote 规划与待办事项 (TODO)
 
-## 近期已完成 (v0.5.0 – v0.5.5)
+## 近期已完成 (v0.5.0 – v0.5.6)
+- [x] **Ubuntu 24.04/26.04 GNOME Wayland 原生桌面抓屏（NVENC/VA-API 60–120fps）与键鼠直通 (`v0.5.6`)**：
+  - 纯 Go D-Bus (`godbus/dbus/v5`) 零 CGO 直连 `org.gnome.Mutter.RemoteDesktop` + `ScreenCast` → PipeWire → GStreamer 硬件编码（`nvh264enc` NVIDIA NVENC / `vah264enc` / `vah264lpenc` Intel VA-API / `x264enc`），彻底解决 GNOME 50 纯 Wayland 无 X11 导致的黑屏问题；
+  - 同步接管 Wayland 原生绝对指针、点击、滚轮与键盘 Keysym 注入（无需 `xdotool` 或 `root /dev/uinput`），同时支撑「桌面」与「纯键鼠 KVM」。
 - [x] **全平台实时音频（系统声音 + 远端麦克风）与网页 RDP 音频 (`v0.5.5`)**：
   - WebRTC 桌面新增 Pion Opus 音频轨，支持自由切换「静音 / 系统声音 / 远端麦克风 / 混合」（Windows WASAPI Loopback + DirectShow 麦克风、Linux Pulse/PipeWire、macOS AVFoundation）；
   - 网页 RDP 默认开启 `guacd` `audio/L16` 音频回传与浏览器 `AudioContext` 一键解锁。

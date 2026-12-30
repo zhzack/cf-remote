@@ -21,6 +21,9 @@ func resolveLinuxPoint(displayIdx int, nx, ny float64) (int, int) {
 }
 
 func InjectMouseMove(displayIdx int, nx, ny float64) {
+	if mutterInjectMouseMove(nx, ny) {
+		return
+	}
 	if _, err := exec.LookPath("xdotool"); err != nil {
 		return
 	}
@@ -29,6 +32,9 @@ func InjectMouseMove(displayIdx int, nx, ny float64) {
 }
 
 func InjectMouseButton(displayIdx int, btn string, down bool, nx, ny float64) {
+	if mutterInjectMouseButton(btn, down, nx, ny) {
+		return
+	}
 	if _, err := exec.LookPath("xdotool"); err != nil {
 		return
 	}
@@ -48,6 +54,9 @@ func InjectMouseButton(displayIdx int, btn string, down bool, nx, ny float64) {
 }
 
 func InjectMouseWheel(dx, dy int) {
+	if mutterInjectMouseWheel(dx, dy) {
+		return
+	}
 	if _, err := exec.LookPath("xdotool"); err != nil {
 		return
 	}
@@ -59,6 +68,9 @@ func InjectMouseWheel(dx, dy int) {
 }
 
 func InjectKey(code, key string, down bool) {
+	if mutterInjectKey(code, key, down) {
+		return
+	}
 	if _, err := exec.LookPath("xdotool"); err != nil {
 		return
 	}
@@ -74,6 +86,9 @@ func InjectKey(code, key string, down bool) {
 }
 
 func InjectHotkey(keys []string) {
+	if mutterInjectHotkey(keys) {
+		return
+	}
 	if _, err := exec.LookPath("xdotool"); err != nil {
 		return
 	}

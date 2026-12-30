@@ -620,6 +620,14 @@ func (vs *VideoStreamer) runFFmpegH264(ctx context.Context, sc ScreenDesc, cfg V
 		}
 	}
 
+	// Fast path on Linux Wayland (GNOME Mutter): PipeWire ScreenCast -> NVENC / VA-API / x264 H.264!
+	// Works natively on Ubuntu 24.04/26.04 GNOME Wayland with zero X11, zero sudo, zero black screen.
+	if runtime.GOOS == "linux" {
+		if handled, err := vs.startLinuxWaylandH264(ctx, sc, cfg, outW, outH, forceSW); handled {
+			return err
+		}
+	}
+
 	ffmpegBin := ResolveFFmpegPath()
 	if ffmpegBin == "" {
 		return errors.New("ffmpeg unavailable")
@@ -893,10 +901,13 @@ func (vs *VideoStreamer) pumpAnnexBToWebRTC(ctx context.Context, stdout io.Reade
 	defaultDur := time.Second / time.Duration(fps)
 	lastFrameTime := time.Now()
 
-	// Parse H.264 Annex-B NALUs (single slice per frame) and emit clean SPS+PPS+IDR / P-frame samples
+	// Parse H.264 Annex-B NALUs (single slice per frame) and emit clean SPS+PPS+IDR / P-frame samples.
+	// Cache SPS (7) & PPS (8) so hardware encoders that omit repeating them on subsequent IDRs (e.g. vah264lpenc without h264parse) still decode cleanly.
 	buf := make([]byte, 128*1024)
 	acc := make([]byte, 0, 512*1024)
 	var frameBuf bytes.Buffer
+	var cachedSPS, cachedPPS []byte
+	hasInlineSPS, hasInlinePPS := false, false
 	gotIDR := false
 
 	flushFrame := func() error {
@@ -905,6 +916,7 @@ func (vs *VideoStreamer) pumpAnnexBToWebRTC(ctx context.Context, stdout io.Reade
 		}
 		data := append([]byte(nil), frameBuf.Bytes()...)
 		frameBuf.Reset()
+		hasInlineSPS, hasInlinePPS = false, false
 		now := time.Now()
 		dur := now.Sub(lastFrameTime)
 		lastFrameTime = now
@@ -925,6 +937,7 @@ func (vs *VideoStreamer) pumpAnnexBToWebRTC(ctx context.Context, stdout io.Reade
 				// Prevent unbounded memory growth if no valid start code arrives
 				acc = acc[:0]
 				frameBuf.Reset()
+				hasInlineSPS, hasInlinePPS = false, false
 				gotIDR = false
 				continue
 			}
@@ -944,11 +957,25 @@ func (vs *VideoStreamer) pumpAnnexBToWebRTC(ctx context.Context, stdout io.Reade
 				if nalType == 6 || nalType == 9 {
 					continue // skip SEI / AUD
 				}
-				if nalType == 7 || nalType == 8 {
+				if nalType == 7 {
+					cachedSPS = append(cachedSPS[:0], nalu...)
+					hasInlineSPS = true
+					frameBuf.Write(nalu)
+					continue
+				}
+				if nalType == 8 {
+					cachedPPS = append(cachedPPS[:0], nalu...)
+					hasInlinePPS = true
 					frameBuf.Write(nalu)
 					continue
 				}
 				if nalType == 5 {
+					if !hasInlineSPS && len(cachedSPS) > 0 {
+						frameBuf.Write(cachedSPS)
+					}
+					if !hasInlinePPS && len(cachedPPS) > 0 {
+						frameBuf.Write(cachedPPS)
+					}
 					gotIDR = true
 					frameBuf.Write(nalu)
 					if err := flushFrame(); err != nil {
@@ -959,6 +986,7 @@ func (vs *VideoStreamer) pumpAnnexBToWebRTC(ctx context.Context, stdout io.Reade
 				if nalType == 1 {
 					if !gotIDR {
 						frameBuf.Reset()
+						hasInlineSPS, hasInlinePPS = false, false
 						continue
 					}
 					frameBuf.Write(nalu)
