@@ -545,8 +545,24 @@ export const RemoteDesktop: React.FC<Props> = ({
     abrNoticeTimerRef.current = window.setTimeout(() => {
       setAbrNotice('');
       abrNoticeTimerRef.current = null;
-    }, 4500);
+    }, 3500);
   };
+
+  // Clear ABR toast timer only on component unmount (never inside ABR interval re-runs,
+  // otherwise a video resize cancels the hide timer and leaves the toast stuck forever!)
+  useEffect(() => {
+    return () => {
+      if (abrNoticeTimerRef.current !== null) {
+        window.clearTimeout(abrNoticeTimerRef.current);
+        abrNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const frameSizeRef = useRef<{ w: number; h: number }>(frameSize);
+  frameSizeRef.current = frameSize;
+  const screensRef = useRef<ScreenDesc[]>(screens);
+  screensRef.current = screens;
 
   // Real-time Weak-Network Auto-ABR: steps down 4K/1440p -> 1080p -> 720p -> 540p when WAN stalls,
   // and recovers smoothly when RTT & FPS stabilize (never overwriting user's saved ceiling!).
@@ -560,17 +576,19 @@ export const RemoteDesktop: React.FC<Props> = ({
       if (!autoAbrRef.current || inputOnlyRef.current || activeViewRef.current === 'terminal') return;
       const st = statsRef.current;
       const cur = videoPresetRef.current;
-      const sc = screens[cur.display] || screens[0];
-      const nativeH = sc?.height || frameSize.h || 1080;
+      const sc = screensRef.current[cur.display] || screensRef.current[0];
+      const nativeH = sc?.height || frameSizeRef.current.h || 1080;
       if (!nativeH || st.engine === 'none' || st.engine === 'paused') return;
 
       const ceiling = abrCeilingRef.current || { scale: cur.scale, fps: cur.fps, quality: cur.quality };
       abrCeilingRef.current = ceiling;
 
       const curOutH = Math.round(nativeH * cur.scale);
+      // Do not falsely treat static idle screens (low bitrate under QVBR/JPEG) as network congestion
+      const underLoad = st.rttMs > 90 || st.bitrateMbps >= 1.2;
       const congested =
         (st.rttMs > 125 && curOutH > 540) ||
-        (st.fps > 0 && cur.fps >= 20 && st.fps < cur.fps * 0.58);
+        (underLoad && st.fps > 0 && cur.fps >= 20 && st.fps < cur.fps * 0.58);
       const healthy =
         st.rttMs > 0 && st.rttMs < 55 && st.fps >= Math.max(12, cur.fps * 0.85);
 
@@ -598,6 +616,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             return;
           }
           const nextScale = Math.min(1, Math.max(0.25, Number((nextH / nativeH).toFixed(3))));
+          if (nextScale >= cur.scale - 0.01) return;
           const nextCfg: VideoQualityPreset = { ...cur, scale: nextScale, fps: nextFps, quality: nextQ };
           setVideoPreset(nextCfg);
           clientRef.current?.updateVideoConfig(nextCfg);
@@ -621,6 +640,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             nextQ = Math.min(ceiling.quality, 70);
           }
           const nextScale = Math.min(ceiling.scale, Math.max(0.25, Number((nextH / nativeH).toFixed(3))));
+          if (nextScale <= cur.scale + 0.01) return;
           const nextCfg: VideoQualityPreset = { ...cur, scale: nextScale, fps: nextFps, quality: nextQ };
           setVideoPreset(nextCfg);
           clientRef.current?.updateVideoConfig(nextCfg);
@@ -633,12 +653,8 @@ export const RemoteDesktop: React.FC<Props> = ({
 
     return () => {
       window.clearInterval(timer);
-      if (abrNoticeTimerRef.current !== null) {
-        window.clearTimeout(abrNoticeTimerRef.current);
-        abrNoticeTimerRef.current = null;
-      }
     };
-  }, [autoAbr, inputOnly, activeView, route, screens, frameSize.h]);
+  }, [autoAbr, inputOnly, activeView, route]);
 
   // Persist KVM sensitivity
   useEffect(() => {
@@ -2719,8 +2735,19 @@ export const RemoteDesktop: React.FC<Props> = ({
         )}
 
         {abrNotice && !errorMsg && (
-          <div className="absolute top-12 left-1/2 -translate-x-1/2 z-30 rounded-full border border-sky-500/45 bg-[#0c1628]/95 px-4 py-1.5 text-xs text-sky-200 shadow-xl backdrop-blur">
-            {abrNotice}
+          <div
+            onClick={() => {
+              setAbrNotice('');
+              if (abrNoticeTimerRef.current !== null) {
+                window.clearTimeout(abrNoticeTimerRef.current);
+                abrNoticeTimerRef.current = null;
+              }
+            }}
+            title="点击立即关闭提示"
+            className="absolute top-12 left-1/2 -translate-x-1/2 z-30 cursor-pointer inline-flex items-center gap-2 rounded-full border border-sky-500/45 bg-[#0c1628]/95 hover:bg-[#111f38] px-4 py-1.5 text-xs text-sky-200 shadow-xl backdrop-blur transition"
+          >
+            <span>{abrNotice}</span>
+            <X className="w-3 h-3 text-slate-400" />
           </div>
         )}
 
