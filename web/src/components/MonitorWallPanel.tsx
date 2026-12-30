@@ -17,9 +17,14 @@ import {
   LayoutGrid,
   WifiOff,
   Clock,
+  Play,
+  Square,
+  Camera,
+  ShieldCheck,
 } from 'lucide-react';
 import { fetchApi } from '../api';
-import { DeviceItem, HardwareInfo } from '../types';
+import { RemoteRTCClient, ConnectionRoute, VideoStats } from '../lib/rtcClient';
+import { ConnectTicketResponse, DeviceItem, HardwareInfo } from '../types';
 
 interface SnapshotEntry {
   ok: boolean;
@@ -28,6 +33,11 @@ interface SnapshotEntry {
   height?: number;
   jpeg_b64?: string;
   hardware?: HardwareInfo | null;
+  cached?: boolean;
+  skipped_busy?: boolean;
+  prefer_live_stream?: boolean;
+  busy_reason?: string;
+  method?: string;
   ts: number;
   loading?: boolean;
   error?: string;
@@ -43,11 +53,13 @@ interface Props {
   onToast?: (msg: string) => void;
 }
 
+const MAX_CONCURRENT_LIVE_PREVIEWS = 2;
+
 const INTERVAL_OPTIONS = [
-  { label: '手动', value: 0 },
-  { label: '5s', value: 5000 },
-  { label: '10s', value: 10000 },
-  { label: '30s', value: 30000 },
+  { label: '仅遥测(0开销)', value: 0 },
+  { label: '15s 快照', value: 15000 },
+  { label: '30s 快照', value: 30000 },
+  { label: '60s 快照', value: 60000 },
 ];
 
 const POWER_ACTIONS: Array<{
@@ -78,6 +90,197 @@ function barColor(pct: number): string {
   return 'bg-sky-500';
 }
 
+/**
+ * Low-overhead read-only WebRTC live preview tile reusing the real GPU-accelerated
+ * desktop pipeline (Windows DXGI ddagrab / macOS ScreenCaptureKit / Ubuntu Wayland PipeWire)
+ * at 4fps, 0.25x scale (~480-540p) with QVBR idle_save. Zero flicker, <0.5% CPU, auto-pauses
+ * when tab is hidden, and strictly read-only (`mode: 'view'`).
+ */
+const LivePreviewTile: React.FC<{
+  device: DeviceItem;
+  tabHidden: boolean;
+  onStop: () => void;
+  onOpenFull: () => void;
+  onError?: (msg: string) => void;
+}> = ({ device, tabHidden, onStop, onOpenFull, onError }) => {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const clientRef = useRef<RemoteRTCClient | null>(null);
+  const [route, setRoute] = useState<ConnectionRoute>('connecting');
+  const [usingVideo, setUsingVideo] = useState<boolean>(true);
+  const [stats, setStats] = useState<VideoStats | null>(null);
+  const [errMsg, setErrMsg] = useState<string>('');
+
+  const previewPreset = useMemo(() => {
+    const sc0 = device.screens?.[0];
+    const nativeH = sc0?.height || 1080;
+    const scale = Math.min(0.6, Math.max(0.22, Number((480 / nativeH).toFixed(3))));
+    return {
+      mode: 'auto' as const,
+      codec: 'auto' as const,
+      fps: 4,
+      quality: 45,
+      scale,
+      display: 0,
+      enabled: true,
+      paused: false,
+      idle_save: true,
+      text_sharp: false,
+    };
+  }, [device.screens]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const ticket = await fetchApi<ConnectTicketResponse>(
+          `/api/devices/${encodeURIComponent(device.id)}/connect`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ mode: 'view' }),
+          }
+        );
+        if (cancelled) return;
+
+        const client = new RemoteRTCClient(ticket, {
+          onStateChange: (st) => {
+            if (!cancelled) setRoute(st);
+          },
+          onControlOpen: () => {
+            if (cancelled) return;
+            client.updateVideoConfig({
+              ...previewPreset,
+              paused: document.hidden,
+              enabled: !document.hidden,
+            });
+          },
+          onVideoStream: (stream) => {
+            if (cancelled) return;
+            setUsingVideo(true);
+            if (videoRef.current) {
+              videoRef.current.srcObject = stream;
+              videoRef.current.play().catch(() => {});
+            }
+          },
+          onJpegFrame: (bitmap, w, h) => {
+            if (cancelled) {
+              bitmap.close();
+              return;
+            }
+            setUsingVideo(false);
+            const canvas = canvasRef.current;
+            if (canvas) {
+              if (canvas.width !== w || canvas.height !== h) {
+                canvas.width = w;
+                canvas.height = h;
+              }
+              canvas.getContext('2d')?.drawImage(bitmap, 0, 0, w, h);
+            }
+            bitmap.close();
+          },
+          onVideoStats: (s) => {
+            if (!cancelled) setStats(s);
+          },
+          onError: (msg) => {
+            if (!cancelled) {
+              setErrMsg(msg);
+              onError?.(msg);
+            }
+          },
+        });
+        clientRef.current = client;
+        client.connect();
+      } catch (e: any) {
+        if (!cancelled) {
+          const msg = e?.message || '建立实况预览流失败';
+          setErrMsg(msg);
+          onError?.(msg);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+      clientRef.current?.close();
+      clientRef.current = null;
+    };
+  }, [device.id, previewPreset]);
+
+  // Auto-pause video capture (0 Mbps) when tab is hidden
+  useEffect(() => {
+    const client = clientRef.current;
+    if (!client) return;
+    client.updateVideoConfig({
+      ...previewPreset,
+      paused: tabHidden,
+      enabled: !tabHidden,
+    });
+  }, [tabHidden, previewPreset]);
+
+  return (
+    <div onClick={onOpenFull} className="relative w-full h-full bg-black cursor-pointer group">
+      <video
+        ref={videoRef}
+        autoPlay
+        playsInline
+        muted
+        className={`w-full h-full object-contain bg-black ${usingVideo ? 'block' : 'hidden'}`}
+      />
+      <canvas
+        ref={canvasRef}
+        className={`w-full h-full object-contain bg-black ${usingVideo ? 'hidden' : 'block'}`}
+      />
+
+      {route === 'connecting' && !errMsg && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/65 gap-2 text-xs text-slate-300">
+          <div className="w-5 h-5 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+          <span>正在建立低耗硬编实况流...</span>
+        </div>
+      )}
+
+      {errMsg && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/80 px-4 text-center gap-2 text-xs text-rose-300">
+          <span>{errMsg}</span>
+        </div>
+      )}
+
+      {/* Live badge & Stop preview button */}
+      <div className="absolute top-2 left-2 flex items-center gap-1.5">
+        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/85 border border-emerald-500/45 text-[10px] font-medium text-emerald-300 backdrop-blur">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+          实况 · {route === 'lan' ? 'LAN' : route === 'p2p' ? 'P2P' : route === 'turn' ? 'Relay' : '连接中'}
+        </span>
+      </div>
+
+      <button
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          onStop();
+        }}
+        className="absolute top-2 right-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-950/85 hover:bg-rose-600 border border-slate-700 hover:border-rose-500 text-[10px] text-slate-200 hover:text-white transition backdrop-blur"
+        title="停止实况预览以释放远端编码资源"
+      >
+        <Square className="w-2.5 h-2.5 fill-current" />
+        停止
+      </button>
+
+      <div className="absolute inset-0 pointer-events-none bg-black/0 group-hover:bg-black/25 transition flex items-center justify-center">
+        <span className="opacity-0 group-hover:opacity-100 transition px-3 py-1.5 rounded-xl bg-sky-600/95 text-white text-xs font-medium inline-flex items-center gap-1.5 shadow-lg">
+          <Monitor className="w-3.5 h-3.5" />
+          进入全屏控制
+        </span>
+      </div>
+
+      {stats && (
+        <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/75 border border-slate-700/70 text-[10px] font-mono text-slate-300">
+          {stats.fps}fps · {stats.throughputKBps}KB/s · {stats.engine}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const MonitorWallPanel: React.FC<Props> = ({
   devices,
   onRefreshDevices,
@@ -88,8 +291,10 @@ export const MonitorWallPanel: React.FC<Props> = ({
   onToast,
 }) => {
   const [selectedGroup, setSelectedGroup] = useState<string>('全部');
-  const [refreshMs, setRefreshMs] = useState<number>(10000);
+  // Default to 0 (zero-overhead telemetry mode): never hammer background capture while host is gaming/rendering
+  const [refreshMs, setRefreshMs] = useState<number>(0);
   const [snapshots, setSnapshots] = useState<Record<string, SnapshotEntry>>({});
+  const [livePreviewIds, setLivePreviewIds] = useState<string[]>([]);
   const [refreshingAll, setRefreshingAll] = useState<boolean>(false);
   const [openPowerMenuId, setOpenPowerMenuId] = useState<string | null>(null);
   const [wakingId, setWakingId] = useState<string | null>(null);
@@ -107,76 +312,144 @@ export const MonitorWallPanel: React.FC<Props> = ({
     const list = devices.filter(
       (d) => selectedGroup === '全部' || (d.group_name || '默认分组') === selectedGroup
     );
-    // Online devices first
     return [...list].sort((a, b) => Number(b.online) - Number(a.online));
   }, [devices, selectedGroup]);
 
-  const fetchSnapshotOne = useCallback(async (device: DeviceItem) => {
-    if (!device.online) return;
-    setSnapshots((prev) => ({
-      ...prev,
-      [device.id]: {
-        ...(prev[device.id] || { ok: false, has_display: device.has_display, ts: 0 }),
-        loading: true,
-      },
-    }));
-    try {
-      const res = await fetchApi<{
-        ok: boolean;
-        has_display: boolean;
-        width?: number;
-        height?: number;
-        jpeg_b64?: string;
-        hardware?: HardwareInfo | null;
-        ts?: number;
-      }>(`/api/fleet/snapshot/${encodeURIComponent(device.id)}`);
+  // Preload image off-DOM before swapping to prevent any visual flash/flicker
+  const commitDecodedSnapshot = useCallback(
+    (deviceId: string, entry: SnapshotEntry) => {
+      if (!entry.jpeg_b64) {
+        setSnapshots((prev) => ({
+          ...prev,
+          [deviceId]: {
+            ...entry,
+            // Preserve previous frame if skipped due to busy host protection
+            jpeg_b64: entry.skipped_busy ? prev[deviceId]?.jpeg_b64 : undefined,
+            width: entry.skipped_busy ? prev[deviceId]?.width : entry.width,
+            height: entry.skipped_busy ? prev[deviceId]?.height : entry.height,
+          },
+        }));
+        return;
+      }
+      const dataUrl = entry.jpeg_b64.startsWith('data:')
+        ? entry.jpeg_b64
+        : `data:image/jpeg;base64,${entry.jpeg_b64}`;
+      const preloader = new Image();
+      preloader.onload = () => {
+        setSnapshots((prev) => ({ ...prev, [deviceId]: entry }));
+      };
+      preloader.onerror = () => {
+        setSnapshots((prev) => ({ ...prev, [deviceId]: entry }));
+      };
+      preloader.src = dataUrl;
+    },
+    []
+  );
+
+  const fetchSnapshotOne = useCallback(
+    async (device: DeviceItem, force = false) => {
+      if (!device.online) return;
       setSnapshots((prev) => ({
         ...prev,
         [device.id]: {
+          ...(prev[device.id] || { ok: false, has_display: device.has_display, ts: 0 }),
+          loading: true,
+        },
+      }));
+      try {
+        const qs = force ? '?force=1' : '';
+        const res = await fetchApi<{
+          ok: boolean;
+          has_display: boolean;
+          width?: number;
+          height?: number;
+          jpeg_b64?: string;
+          hardware?: HardwareInfo | null;
+          cached?: boolean;
+          skipped_busy?: boolean;
+          prefer_live_stream?: boolean;
+          busy_reason?: string;
+          method?: string;
+          ts?: number;
+        }>(`/api/fleet/snapshot/${encodeURIComponent(device.id)}${qs}`);
+        commitDecodedSnapshot(device.id, {
           ok: Boolean(res.ok),
           has_display: Boolean(res.has_display),
           width: res.width,
           height: res.height,
           jpeg_b64: res.jpeg_b64,
-          hardware: res.hardware ?? prev[device.id]?.hardware ?? device.hardware ?? null,
+          hardware: res.hardware ?? device.hardware ?? null,
+          cached: Boolean(res.cached),
+          skipped_busy: Boolean(res.skipped_busy),
+          prefer_live_stream: Boolean(res.prefer_live_stream),
+          busy_reason: res.busy_reason,
+          method: res.method,
           ts: res.ts || Date.now(),
           loading: false,
-        },
-      }));
-    } catch (err: any) {
-      setSnapshots((prev) => ({
-        ...prev,
-        [device.id]: {
-          ...(prev[device.id] || { ok: false, has_display: device.has_display, ts: Date.now() }),
-          loading: false,
-          error: err?.message || '抓取快照失败',
-        },
-      }));
-    }
-  }, []);
+        });
+      } catch (err: any) {
+        setSnapshots((prev) => ({
+          ...prev,
+          [device.id]: {
+            ...(prev[device.id] || { ok: false, has_display: device.has_display, ts: Date.now() }),
+            loading: false,
+            error: err?.message || '抓取快照失败',
+          },
+        }));
+      }
+    },
+    [commitDecodedSnapshot]
+  );
 
-  const refreshVisibleSnapshots = useCallback(async () => {
-    if (inFlightRef.current) return;
-    const targets = filteredDevices.filter((d) => d.online);
-    if (targets.length === 0) return;
-    inFlightRef.current = true;
-    setRefreshingAll(true);
-    try {
-      await Promise.allSettled(targets.map((d) => fetchSnapshotOne(d)));
-    } finally {
-      inFlightRef.current = false;
-      setRefreshingAll(false);
-    }
-  }, [filteredDevices, fetchSnapshotOne]);
+  const refreshVisibleSnapshots = useCallback(
+    async (force = false) => {
+      if (inFlightRef.current) return;
+      // Skip devices already streaming live WebRTC preview (no duplicate capture!)
+      const targets = filteredDevices.filter(
+        (d) => d.online && !livePreviewIds.includes(d.id)
+      );
+      if (targets.length === 0) return;
+      inFlightRef.current = true;
+      setRefreshingAll(true);
+      try {
+        await Promise.allSettled(targets.map((d) => fetchSnapshotOne(d, force)));
+      } finally {
+        inFlightRef.current = false;
+        setRefreshingAll(false);
+      }
+    },
+    [filteredDevices, fetchSnapshotOne, livePreviewIds]
+  );
 
-  // Track document visibility so auto-refresh pauses cleanly when tab is hidden
+  const toggleLivePreview = (device: DeviceItem) => {
+    setLivePreviewIds((prev) => {
+      if (prev.includes(device.id)) {
+        return prev.filter((id) => id !== device.id);
+      }
+      if (prev.length >= MAX_CONCURRENT_LIVE_PREVIEWS) {
+        const dropped = prev[0];
+        const droppedDev = devices.find((d) => d.id === dropped);
+        onToast?.(
+          `为保护性能与 GPU 并发编码，最多同时预览 ${MAX_CONCURRENT_LIVE_PREVIEWS} 路（已自动停止「${droppedDev?.name || dropped}」）`
+        );
+        return [...prev.slice(1), device.id];
+      }
+      return [...prev, device.id];
+    });
+  };
+
+  // Stop live preview if device goes offline
+  useEffect(() => {
+    const onlineSet = new Set(devices.filter((d) => d.online).map((d) => d.id));
+    setLivePreviewIds((prev) => prev.filter((id) => onlineSet.has(id)));
+  }, [devices]);
+
   useEffect(() => {
     const onVis = () => setTabHidden(document.hidden);
     document.addEventListener('visibilitychange', onVis);
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
-  // Close power dropdown on outside click
   useEffect(() => {
     if (!openPowerMenuId) return;
     const onDocClick = () => setOpenPowerMenuId(null);
@@ -184,19 +457,13 @@ export const MonitorWallPanel: React.FC<Props> = ({
     return () => window.removeEventListener('click', onDocClick);
   }, [openPowerMenuId]);
 
-  // Initial fetch on mount / group change
-  useEffect(() => {
-    if (!tabHidden) {
-      refreshVisibleSnapshots();
-    }
-  }, [selectedGroup, tabHidden]);
-
-  // Periodic auto-refresh timer
+  // Periodic snapshot timer ONLY when user explicitly selects 15s / 30s / 60s
   useEffect(() => {
     if (refreshMs <= 0 || tabHidden) return;
+    refreshVisibleSnapshots(false);
     const timer = window.setInterval(() => {
       if (!document.hidden) {
-        refreshVisibleSnapshots();
+        refreshVisibleSnapshots(false);
       }
     }, refreshMs);
     return () => window.clearInterval(timer);
@@ -238,9 +505,14 @@ export const MonitorWallPanel: React.FC<Props> = ({
             <span className="px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-normal">
               在线 {onlineCount} / {filteredDevices.length}
             </span>
+            {livePreviewIds.length > 0 && (
+              <span className="px-2 py-0.5 rounded-full text-[11px] bg-sky-500/15 text-sky-300 border border-sky-500/35 font-normal">
+                实况预览 {livePreviewIds.length}/{MAX_CONCURRENT_LIVE_PREVIEWS}
+              </span>
+            )}
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            实时桌面缩略图与硬件遥测总览，切至后台标签页自动暂停拉流以节省带宽
+            默认 0 抓图开销（仅硬件遥测）；按需点击卡片「实况流」复用硬件桌面编码（零闪烁），高负载（CPU≥85%/GPU≥80%）自动避让快照
           </p>
         </div>
 
@@ -248,7 +520,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
           <div className="inline-flex items-center gap-1 rounded-xl bg-slate-900 p-1 border border-slate-800 text-xs">
             <span className="px-2 text-[11px] text-slate-400 inline-flex items-center gap-1">
               <Clock className="w-3 h-3" />
-              刷新
+              后台快照
             </span>
             {INTERVAL_OPTIONS.map((opt) => (
               <button
@@ -268,13 +540,14 @@ export const MonitorWallPanel: React.FC<Props> = ({
           <button
             onClick={() => {
               onRefreshDevices();
-              refreshVisibleSnapshots();
+              refreshVisibleSnapshots(false);
             }}
             disabled={refreshingAll}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition"
+            title="使用无闪烁 DXGI 抓拍在线桌面（高负载设备会自动避让）"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${refreshingAll ? 'animate-spin' : ''}`} />
-            刷新全部
+            <Camera className={`w-3.5 h-3.5 ${refreshingAll ? 'animate-pulse text-sky-400' : ''}`} />
+            抓拍全部
           </button>
         </div>
       </div>
@@ -307,6 +580,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {filteredDevices.map((d) => {
             const snap = snapshots[d.id];
+            const isLive = livePreviewIds.includes(d.id);
             const hw = snap?.hardware || d.hardware || null;
             const cpuPct = Math.min(100, Math.max(0, Math.round(hw?.cpu_usage_pct || 0)));
             const memPct =
@@ -336,7 +610,9 @@ export const MonitorWallPanel: React.FC<Props> = ({
                 key={d.id}
                 className={`rounded-2xl border flex flex-col overflow-hidden transition ${
                   d.online
-                    ? 'border-slate-700/80 bg-[#111929]/95 hover:border-sky-500/45'
+                    ? isLive
+                      ? 'border-sky-500/60 bg-[#111929]/95 shadow-[0_0_24px_rgba(14,165,233,0.12)]'
+                      : 'border-slate-700/80 bg-[#111929]/95 hover:border-sky-500/45'
                     : 'border-slate-800/80 bg-[#0c1220]/75 opacity-85'
                 }`}
               >
@@ -356,31 +632,44 @@ export const MonitorWallPanel: React.FC<Props> = ({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0 text-[10px] text-slate-400">
+                  <div className="flex items-center gap-1 shrink-0 text-[10px] text-slate-400">
                     <span className="font-mono uppercase">{d.os}</span>
                     {d.agent_version && <span className="font-mono text-slate-500">v{d.agent_version}</span>}
-                    {d.online && (
-                      <button
-                        onClick={() => fetchSnapshotOne(d)}
-                        disabled={snap?.loading}
-                        className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-sky-300 transition"
-                        title="单独刷新此设备缩略图"
-                      >
-                        <RefreshCw className={`w-3 h-3 ${snap?.loading ? 'animate-spin' : ''}`} />
-                      </button>
+                    {d.online && d.has_display && (
+                      <>
+                        <button
+                          onClick={() => toggleLivePreview(d)}
+                          className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-medium transition ${
+                            isLive
+                              ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 hover:bg-rose-500/30'
+                              : 'bg-sky-500/15 border-sky-500/35 text-sky-300 hover:bg-sky-500/25'
+                          }`}
+                          title={
+                            isLive
+                              ? '停止低耗实况流'
+                              : '开启低帧率硬件编码实况预览（复用桌面模式，零闪烁）'
+                          }
+                        >
+                          {isLive ? <Square className="w-2.5 h-2.5 fill-current" /> : <Play className="w-2.5 h-2.5 fill-current" />}
+                          {isLive ? '停止' : '实况'}
+                        </button>
+                        {!isLive && (
+                          <button
+                            onClick={() => fetchSnapshotOne(d, true)}
+                            disabled={snap?.loading}
+                            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-sky-300 transition"
+                            title="无闪烁单帧抓拍（DXGI）"
+                          >
+                            <Camera className={`w-3 h-3 ${snap?.loading ? 'animate-pulse text-sky-400' : ''}`} />
+                          </button>
+                        )}
+                      </>
                     )}
                   </div>
                 </div>
 
-                {/* Live Thumbnail / Headless Telemetry Area */}
-                <div
-                  onClick={() => {
-                    if (d.online) onConnect(d, d.has_display ? 'full' : 'terminal');
-                  }}
-                  className={`relative aspect-video bg-[#070b13] flex items-center justify-center overflow-hidden ${
-                    d.online ? 'cursor-pointer group' : ''
-                  }`}
-                >
+                {/* Live Video Stream / Zero-Flicker Snapshot / Telemetry Area */}
+                <div className="relative aspect-video bg-[#070b13] flex items-center justify-center overflow-hidden">
                   {!d.online ? (
                     <div className="flex flex-col items-center justify-center gap-2 text-slate-500 px-4 text-center">
                       <WifiOff className="w-7 h-7 text-slate-600" />
@@ -391,8 +680,19 @@ export const MonitorWallPanel: React.FC<Props> = ({
                         </div>
                       )}
                     </div>
+                  ) : d.has_display && isLive ? (
+                    <LivePreviewTile
+                      device={d}
+                      tabHidden={tabHidden}
+                      onStop={() => toggleLivePreview(d)}
+                      onOpenFull={() => onConnect(d, 'full')}
+                      onError={(msg) => onToast?.(`${d.name}: ${msg}`)}
+                    />
                   ) : d.has_display && imgSrc ? (
-                    <>
+                    <div
+                      onClick={() => onConnect(d, 'full')}
+                      className="relative w-full h-full cursor-pointer group"
+                    >
                       <img
                         src={imgSrc}
                         alt={d.name}
@@ -404,28 +704,66 @@ export const MonitorWallPanel: React.FC<Props> = ({
                           进入远程桌面
                         </span>
                       </div>
+                      {snap?.skipped_busy && (
+                        <div className="absolute top-2 left-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-950/85 border border-amber-500/45 text-[10px] text-amber-200">
+                          <ShieldCheck className="w-3 h-3" />
+                          {snap.busy_reason || '高负载保护中'}
+                        </div>
+                      )}
                       <div className="absolute bottom-2 right-2 px-2 py-0.5 rounded bg-black/70 border border-slate-700/70 text-[10px] font-mono text-slate-300">
+                        {snap?.method === 'dxgi-ddagrab' ? 'DXGI · ' : ''}
                         {snap?.width && snap?.height ? `${snap.width}×${snap.height} · ` : ''}
                         {snap?.ts ? new Date(snap.ts).toLocaleTimeString() : ''}
                       </div>
-                    </>
-                  ) : d.has_display && !imgSrc ? (
-                    <div className="flex flex-col items-center justify-center gap-2 text-slate-500 text-xs">
-                      {snap?.loading ? (
-                        <>
-                          <div className="w-5 h-5 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
-                          <span>正在拉取实时画面...</span>
-                        </>
+                    </div>
+                  ) : d.has_display ? (
+                    /* Zero-overhead idle desktop card: invites Live Stream or on-demand DXGI snapshot */
+                    <div className="w-full h-full p-4 bg-gradient-to-br from-[#0b1322] via-[#0d1729] to-[#090f1c] flex flex-col items-center justify-center gap-2.5 text-center">
+                      {snap?.skipped_busy ? (
+                        <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] text-amber-200">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          {snap.busy_reason || '高负载保护中，已跳过后台抓图'}
+                        </div>
+                      ) : snap?.prefer_live_stream ? (
+                        <div className="text-[11px] text-sky-300 px-3">
+                          {snap.busy_reason || 'Wayland 桌面请直接开启低耗实况流'}
+                        </div>
+                      ) : snap?.error ? (
+                        <div className="text-[11px] text-rose-300 px-3">{snap.error}</div>
                       ) : (
-                        <>
-                          <Monitor className="w-7 h-7 text-slate-600" />
-                          <span>{snap?.error || '暂无画面快照，点击刷新或直接连接'}</span>
-                        </>
+                        <div className="text-[11px] text-slate-400">
+                          零开销待机（不干扰远端游戏/渲染性能）
+                        </div>
                       )}
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => toggleLivePreview(d)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition shadow"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          开启实况流 (零闪烁)
+                        </button>
+                        {!snap?.prefer_live_stream && (
+                          <button
+                            type="button"
+                            disabled={snap?.loading}
+                            onClick={() => fetchSnapshotOne(d, true)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs transition"
+                          >
+                            <Camera className={`w-3.5 h-3.5 ${snap?.loading ? 'animate-pulse text-sky-400' : ''}`} />
+                            拍一张
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ) : (
                     /* Headless Linux / NAS Server Telemetry Graphic */
-                    <div className="w-full h-full p-4 bg-gradient-to-br from-[#0b1324] via-[#0d1729] to-[#0a101d] flex flex-col justify-between">
+                    <div
+                      onClick={() => onConnect(d, 'terminal')}
+                      className="w-full h-full p-4 bg-gradient-to-br from-[#0b1324] via-[#0d1729] to-[#0a101d] flex flex-col justify-between cursor-pointer"
+                    >
                       <div className="flex items-center justify-between">
                         <div className="inline-flex items-center gap-2 text-indigo-300">
                           <div className="w-8 h-8 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">

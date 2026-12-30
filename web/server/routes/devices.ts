@@ -855,7 +855,15 @@ devicesRouter.post('/:id/connect', requireAuth, async (c) => {
   const user = c.get('user');
   const id = c.req.param('id');
   const body = await c.req.json().catch(() => ({}));
-  const mode = body.mode === 'terminal' ? 'terminal' : body.mode === 'ssh' ? 'ssh' : 'full';
+  const rawMode = String(body.mode || 'full').toLowerCase();
+  const mode =
+    rawMode === 'terminal'
+      ? 'terminal'
+      : rawMode === 'ssh'
+      ? 'ssh'
+      : rawMode === 'view'
+      ? 'view'
+      : 'full';
 
   const row = await c.env.DB.prepare('SELECT * FROM devices WHERE id = ? AND user_id = ?')
     .bind(id, user.id)
@@ -895,15 +903,17 @@ devicesRouter.post('/:id/connect', requireAuth, async (c) => {
       .run();
   } catch {}
 
-  c.executionCtx.waitUntil(
-    dispatchUserWebhook(c.env, user.id, 'connect', {
-      device_id: row.id,
-      device_name: row.name,
-      mode,
-      client_ip: ip,
-      user: user.username,
-    })
-  );
+  if (mode !== 'view') {
+    c.executionCtx.waitUntil(
+      dispatchUserWebhook(c.env, user.id, 'connect', {
+        device_id: row.id,
+        device_name: row.name,
+        mode,
+        client_ip: ip,
+        user: user.username,
+      })
+    );
+  }
 
   const useEdgeDo = Boolean(live?.via_edge_do) || active.isFallbackDO;
   const relayWsUrl = useEdgeDo ? getEmergencyDOClientWsUrl(origin) : active.wsUrl;

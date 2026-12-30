@@ -501,11 +501,12 @@ fleetRouter.get('/snapshot/:deviceId', requireAuth, async (c) => {
     .first<DeviceRow>();
   if (!row) return c.json({ error: '设备不存在或无权操作' }, 404);
 
-  const maxWidth = Math.min(1280, Math.max(160, parseInt(c.req.query('width') || '480', 10) || 480));
-  const quality = Math.min(95, Math.max(20, parseInt(c.req.query('quality') || '60', 10) || 60));
+  const maxWidth = Math.min(640, Math.max(160, parseInt(c.req.query('width') || '480', 10) || 480));
+  const quality = Math.min(95, Math.max(20, parseInt(c.req.query('quality') || '55', 10) || 55));
+  const force = c.req.query('force') === '1' || c.req.query('force') === 'true';
 
   const [rpc, onlineRes] = await Promise.all([
-    callAgentRPC(c.env, origin, row.id, 'snapshot', { max_width: maxWidth, quality }, 8, user.id),
+    callAgentRPC(c.env, origin, row.id, 'snapshot', { width: maxWidth, max_width: maxWidth, quality, force }, 8, user.id),
     fetchOnlineMap(c.env, user.id, origin),
   ]);
 
@@ -531,13 +532,19 @@ fleetRouter.get('/snapshot/:deviceId', requireAuth, async (c) => {
 
   const d: any = rpc.data || {};
   return c.json({
-    ok: true,
+    ok: d.ok !== false,
     device_id: row.id,
     has_display: d.has_display !== undefined ? Boolean(d.has_display) : Boolean(d.jpeg_b64),
     width: Number(d.width || 0),
     height: Number(d.height || 0),
     jpeg_b64: String(d.jpeg_b64 || ''),
     hardware: d.hardware || fallbackHardware,
+    cached: Boolean(d.cached),
+    skipped_busy: Boolean(d.skipped_busy),
+    prefer_live_stream: Boolean(d.prefer_live_stream),
+    busy_reason: d.busy_reason ? String(d.busy_reason) : undefined,
+    method: d.method ? String(d.method) : undefined,
     ts: Number(d.ts || Date.now()),
+    error: d.error ? String(d.error) : undefined,
   });
 });

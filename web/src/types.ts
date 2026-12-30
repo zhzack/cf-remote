@@ -99,7 +99,7 @@ export interface ConnectTicketResponse {
   via_edge_do?: boolean;
   token: string;
   ice_servers: RTCIceServer[];
-  mode: 'full' | 'terminal' | 'ssh';
+  mode: 'full' | 'terminal' | 'ssh' | 'view';
   device: {
     id: string;
     name: string;
