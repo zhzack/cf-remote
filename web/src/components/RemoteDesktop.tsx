@@ -251,6 +251,13 @@ export const RemoteDesktop: React.FC<Props> = ({
   const [privacyError, setPrivacyError] = useState<boolean>(false);
 
   const [displayModeStatus, setDisplayModeStatus] = useState<{ text: string; isError: boolean } | null>(null);
+  const [physicalDisplayInfo, setPhysicalDisplayInfo] = useState<{
+    width: number;
+    height: number;
+    nativeWidth: number;
+    nativeHeight: number;
+  } | null>(null);
+  const prePhysicalScaleRef = useRef<number | null>(null);
   const videoPresetRef = useRef<VideoQualityPreset>(videoPreset);
   videoPresetRef.current = videoPreset;
   const activeNetKindRef = useRef<'lan' | 'wan' | null>(null);
@@ -806,20 +813,87 @@ export const RemoteDesktop: React.FC<Props> = ({
           }
         }
       },
-      onDisplayModeStatus: (width, height, restored, error) => {
+      onPhysicalDisplayInfo: (info) => {
+        if (info.width > 0 && info.height > 0) {
+          setPhysicalDisplayInfo({
+            width: info.width,
+            height: info.height,
+            nativeWidth: info.nativeWidth || info.width,
+            nativeHeight: info.nativeHeight || info.height,
+          });
+          if (
+            info.nativeWidth > 0 &&
+            info.nativeHeight > 0 &&
+            (info.width !== info.nativeWidth || info.height !== info.nativeHeight)
+          ) {
+            setDisplayModeStatus({
+              text: `当前临时物理分辨率 ${info.width}×${info.height}（原生 ${info.nativeWidth}×${info.nativeHeight}）`,
+              isError: false,
+            });
+          }
+        }
+      },
+      onDisplayModeStatus: (width, height, restored, error, meta) => {
+        if (meta?.screens && meta.screens.length > 0) {
+          setScreens(meta.screens);
+        } else if (!error && width > 0 && height > 0) {
+          setScreens((prev) => {
+            if (prev.length === 0) return prev;
+            const dIdx = videoPresetRef.current.display;
+            return prev.map((s) => (s.index === dIdx ? { ...s, width, height } : s));
+          });
+        }
+        if (!error && width > 0 && height > 0) {
+          setPhysicalDisplayInfo((prev) => ({
+            width,
+            height,
+            nativeWidth: meta?.nativeWidth || (restored ? width : prev?.nativeWidth || width),
+            nativeHeight: meta?.nativeHeight || (restored ? height : prev?.nativeHeight || height),
+          }));
+        }
+
         if (error) {
           setDisplayModeStatus({ text: `切换失败: ${error}`, isError: true });
         } else if (restored) {
-          setDisplayModeStatus({
-            text: width && height ? `已恢复原生分辨率 (${width}×${height})` : '已恢复原生分辨率',
-            isError: false,
-          });
+          const msg = width && height ? `已恢复原生分辨率 (${width}×${height})` : '已恢复原生分辨率';
+          setDisplayModeStatus({ text: msg, isError: false });
+          setAbrNotice(msg);
+          if (abrNoticeTimerRef.current !== null) window.clearTimeout(abrNoticeTimerRef.current);
+          abrNoticeTimerRef.current = window.setTimeout(() => setAbrNotice(''), 4000);
+          // Restore prior software scale (e.g. 0.5 on 4K WAN) if we temporarily bumped scale to 1.0
+          if (prePhysicalScaleRef.current !== null) {
+            const prevScale = prePhysicalScaleRef.current;
+            prePhysicalScaleRef.current = null;
+            const nextCfg: VideoQualityPreset = { ...videoPresetRef.current, scale: prevScale };
+            setVideoPreset(nextCfg);
+            abrCeilingRef.current = { scale: nextCfg.scale, fps: nextCfg.fps, quality: nextCfg.quality };
+            clientRef.current?.updateVideoConfig(nextCfg);
+          }
+        } else if (width && height) {
+          const isNative =
+            Boolean(meta?.nativeWidth && meta?.nativeHeight) &&
+            width === meta?.nativeWidth &&
+            height === meta?.nativeHeight;
+          const msg = isNative
+            ? `当前已是原生分辨率 (${width}×${height})`
+            : `已临时切换物理分辨率为 ${width}×${height}（1:1 采集，断开自动恢复）`;
+          setDisplayModeStatus({ text: msg, isError: false });
+          setAbrNotice(msg);
+          if (abrNoticeTimerRef.current !== null) window.clearTimeout(abrNoticeTimerRef.current);
+          abrNoticeTimerRef.current = window.setTimeout(() => setAbrNotice(''), 4000);
+          // Avoid double-downscaling (e.g. 1080p physical * 0.5 scale = 540p): bump capture scale to 1.0
+          if (!isNative && videoPresetRef.current.scale < 0.99) {
+            if (prePhysicalScaleRef.current === null) {
+              prePhysicalScaleRef.current = videoPresetRef.current.scale;
+            }
+            const nextCfg: VideoQualityPreset = { ...videoPresetRef.current, scale: 1.0 };
+            setVideoPreset(nextCfg);
+            abrCeilingRef.current = { scale: nextCfg.scale, fps: nextCfg.fps, quality: nextCfg.quality };
+            clientRef.current?.updateVideoConfig(nextCfg);
+          }
         } else {
           setDisplayModeStatus({
-            text:
-              width && height
-                ? `已临时切换为 ${width}×${height}（断开自动恢复）`
-                : '当前已是原生分辨率，无需恢复',
+            text: '当前已是原生分辨率，无需恢复',
             isError: false,
           });
         }
@@ -1608,6 +1682,14 @@ export const RemoteDesktop: React.FC<Props> = ({
               <span className="text-emerald-300">{stats.rttMs ? `${stats.rttMs}ms` : '--'}</span>
               {activeView !== 'terminal' && stats.engine !== 'none' && (
                 <>
+                  {stats.width > 0 && stats.height > 0 && (
+                    <>
+                      <span className="text-slate-600">·</span>
+                      <span className="text-cyan-300">
+                        {stats.width}×{stats.height}
+                      </span>
+                    </>
+                  )}
                   <span className="text-slate-600">·</span>
                   <span className="text-sky-300">{stats.fps}fps</span>
                   <span className="text-slate-600">·</span>
@@ -2421,10 +2503,26 @@ export const RemoteDesktop: React.FC<Props> = ({
           </div>
 
           {/* Windows Temporary Physical Resolution Switching */}
-          {(ticket.device.os || '').toLowerCase() === 'windows' && (
+          {(ticket.device.os || '').toLowerCase() === 'windows' && (() => {
+            const curSc = screens[videoPreset.display] || screens[0];
+            const curPhysW = physicalDisplayInfo?.width || curSc?.width || 0;
+            const curPhysH = physicalDisplayInfo?.height || curSc?.height || 0;
+            const nativePhysW = physicalDisplayInfo?.nativeWidth || curPhysW;
+            const nativePhysH = physicalDisplayInfo?.nativeHeight || curPhysH;
+            const is1080 = curPhysW === 1920 && curPhysH === 1080 && (nativePhysW !== 1920 || nativePhysH !== 1080);
+            const is720 = curPhysW === 1280 && curPhysH === 720 && (nativePhysW !== 1280 || nativePhysH !== 720);
+            const isSwitched = nativePhysW > 0 && nativePhysH > 0 && (curPhysW !== nativePhysW || curPhysH !== nativePhysH);
+            const nativeLabel = nativePhysH >= 2100 ? '4K' : nativePhysH >= 1400 ? '2K' : nativePhysH > 0 ? `${nativePhysH}p` : '原生';
+            return (
             <div className="rounded-lg border border-sky-500/25 bg-sky-500/[0.05] p-2.5 space-y-2">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-medium text-sky-200">Windows 临时物理分辨率切换</span>
+                {curPhysW > 0 && curPhysH > 0 && (
+                  <span className="font-mono text-[10px] text-sky-300/90">
+                    {curPhysW}×{curPhysH}
+                    {isSwitched ? ` (原生 ${nativePhysW}×${nativePhysH})` : ''}
+                  </span>
+                )}
               </div>
               <div className="grid grid-cols-3 gap-1.5">
                 <button
@@ -2432,7 +2530,11 @@ export const RemoteDesktop: React.FC<Props> = ({
                   onClick={() =>
                     requestDisplayMode({ display: videoPreset.display, width: 1920, height: 1080 })
                   }
-                  className="py-1.5 px-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-sky-600 hover:border-sky-500 text-slate-200 hover:text-white text-[11px] font-medium transition"
+                  className={`py-1.5 px-1.5 rounded-lg border text-[11px] font-medium transition ${
+                    is1080
+                      ? 'bg-sky-600 border-sky-400 text-white shadow-sm'
+                      : 'border-slate-700 bg-slate-800 hover:bg-sky-600 hover:border-sky-500 text-slate-200 hover:text-white'
+                  }`}
                 >
                   系统 1080p
                 </button>
@@ -2441,19 +2543,27 @@ export const RemoteDesktop: React.FC<Props> = ({
                   onClick={() =>
                     requestDisplayMode({ display: videoPreset.display, width: 1280, height: 720 })
                   }
-                  className="py-1.5 px-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-sky-600 hover:border-sky-500 text-slate-200 hover:text-white text-[11px] font-medium transition"
+                  className={`py-1.5 px-1.5 rounded-lg border text-[11px] font-medium transition ${
+                    is720
+                      ? 'bg-sky-600 border-sky-400 text-white shadow-sm'
+                      : 'border-slate-700 bg-slate-800 hover:bg-sky-600 hover:border-sky-500 text-slate-200 hover:text-white'
+                  }`}
                 >
                   系统 720p
                 </button>
                 <button
                   type="button"
                   onClick={() => requestDisplayMode({ display: videoPreset.display, restore: true })}
-                  className="py-1.5 px-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-600 text-emerald-200 hover:text-white text-[11px] font-medium transition"
+                  className={`py-1.5 px-1.5 rounded-lg border text-[11px] font-medium transition ${
+                    !isSwitched
+                      ? 'border-emerald-400/60 bg-emerald-600/30 text-emerald-100'
+                      : 'border-emerald-500/40 bg-emerald-500/15 hover:bg-emerald-600 text-emerald-200 hover:text-white'
+                  }`}
                 >
-                  恢复原生 4K
+                  恢复原生 {nativeLabel}
                 </button>
               </div>
-              <div className="text-[10px] text-slate-400">断开会话后自动恢复原分辨率</div>
+              <div className="text-[10px] text-slate-400">切换后自动 1:1 采集，断开会话自动恢复原分辨率</div>
               {displayModeStatus && (
                 <div
                   className={`rounded-md border px-2 py-1 text-[10px] ${
@@ -2466,7 +2576,8 @@ export const RemoteDesktop: React.FC<Props> = ({
                 </div>
               )}
             </div>
-          )}
+            );
+          })()}
 
           <div>
             <label className="block text-slate-400 mb-1">传输通道模式</label>
@@ -2623,6 +2734,11 @@ export const RemoteDesktop: React.FC<Props> = ({
             <span className={activeNetKind === 'lan' ? 'text-emerald-400' : 'text-sky-400'}>
               {activeNetKind === 'lan' ? 'LAN' : 'WAN'}
             </span>
+            {stats.width > 0 && stats.height > 0 && (
+              <span className="text-cyan-300">
+                {stats.width}×{stats.height}
+              </span>
+            )}
             <span>{stats.fps}fps</span>
             <span className="text-amber-300">
               {stats.bitrateMbps >= 1 ? `${stats.bitrateMbps.toFixed(1)}Mbps` : `${stats.throughputKBps}KB/s`}

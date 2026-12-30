@@ -155,6 +155,20 @@ func SetPhysicalDisplayMode(displayIdx, width, height int) (actualW, actualH int
 	return chosenW, chosenH, nil
 }
 
+// GetPhysicalDisplayInfo returns current and native display dimensions for non-Windows hosts.
+func GetPhysicalDisplayInfo(displayIdx int) (curW, curH, nativeW, nativeH int) {
+	screens := ListDisplays()
+	if len(screens) == 0 {
+		return 0, 0, 0, 0
+	}
+	if displayIdx < 0 || displayIdx >= len(screens) {
+		displayIdx = 0
+	}
+	curW, curH = screens[displayIdx].Width, screens[displayIdx].Height
+	nativeW, nativeH = curW, curH
+	return curW, curH, nativeW, nativeH
+}
+
 // RestorePhysicalDisplayMode restores any X11 displays switched via xrandr to their original mode.
 func RestorePhysicalDisplayMode() (restored bool, err error) {
 	dispOtherMu.Lock()

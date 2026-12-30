@@ -18,7 +18,8 @@ var (
 )
 
 const (
-	dispEnumCurrentSettings = 0xFFFFFFFF
+	dispEnumCurrentSettings  = 0xFFFFFFFF
+	dispEnumRegistrySettings = 0xFFFFFFFE
 
 	dispDMBitsPerPel       = 0x00040000
 	dispDMPelsWidth        = 0x00080000
@@ -169,6 +170,8 @@ func SetPhysicalDisplayMode(displayIdx, width, height int) (actualW, actualH int
 	devPtr := dispDeviceNamePtr(devName)
 
 	// Snapshot original display settings once before the first switch (never overwrite).
+	// If Windows is already in a temporary non-registry resolution (e.g. after an agent restart),
+	// prefer ENUM_REGISTRY_SETTINGS so restoring always returns to the true native resolution.
 	needSave := false
 	var origSnapshot winDevModeW
 	if _, exists := savedOrigModes[devName]; !exists {
@@ -176,6 +179,13 @@ func SetPhysicalDisplayMode(displayIdx, width, height int) (actualW, actualH int
 		r1, _, _ := dispProcEnumDisplaySettingsW.Call(devPtr, uintptr(dispEnumCurrentSettings), uintptr(unsafe.Pointer(&origSnapshot)))
 		if r1 == 0 {
 			return 0, 0, fmt.Errorf("EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS) failed")
+		}
+		var regSnapshot winDevModeW
+		regSnapshot.dmSize = uint16(unsafe.Sizeof(regSnapshot))
+		if rReg, _, _ := dispProcEnumDisplaySettingsW.Call(devPtr, uintptr(dispEnumRegistrySettings), uintptr(unsafe.Pointer(&regSnapshot))); rReg != 0 &&
+			regSnapshot.dmPelsWidth > 0 && regSnapshot.dmPelsHeight > 0 &&
+			(regSnapshot.dmPelsWidth != origSnapshot.dmPelsWidth || regSnapshot.dmPelsHeight != origSnapshot.dmPelsHeight) {
+			origSnapshot = regSnapshot
 		}
 		needSave = true
 	}
@@ -277,6 +287,12 @@ func SetPhysicalDisplayMode(displayIdx, width, height int) (actualW, actualH int
 		}
 	}
 
+	// Read back live active resolution to confirm exact applied dimensions.
+	var verified winDevModeW
+	verified.dmSize = uint16(unsafe.Sizeof(verified))
+	if r1, _, _ := dispProcEnumDisplaySettingsW.Call(devPtr, uintptr(dispEnumCurrentSettings), uintptr(unsafe.Pointer(&verified))); r1 != 0 && verified.dmPelsWidth > 0 && verified.dmPelsHeight > 0 {
+		return int(verified.dmPelsWidth), int(verified.dmPelsHeight), nil
+	}
 	return int(chosen.dmPelsWidth), int(chosen.dmPelsHeight), nil
 }
 
@@ -289,16 +305,82 @@ func isBetterWinMode(cand, cur winDevModeW) bool {
 	if cand.dmBitsPerPel != cur.dmBitsPerPel {
 		return cand.dmBitsPerPel > cur.dmBitsPerPel
 	}
-	return cand.dmDisplayFrequency > cur.dmDisplayFrequency
+	if cand.dmDisplayFrequency != cur.dmDisplayFrequency {
+		return cand.dmDisplayFrequency > cur.dmDisplayFrequency
+	}
+	// Prefer default full-panel scaling (DMDFO_DEFAULT == 0) over stretch/center modes.
+	return cand.dmDisplayFixedOutput == 0 && cur.dmDisplayFixedOutput != 0
+}
+
+// GetPhysicalDisplayInfo returns the current live physical resolution and Windows Registry
+// native resolution for the given display index.
+func GetPhysicalDisplayInfo(displayIdx int) (curW, curH, nativeW, nativeH int) {
+	devName := resolveWinDisplayDeviceName(displayIdx)
+	devPtr := dispDeviceNamePtr(devName)
+
+	var cur winDevModeW
+	cur.dmSize = uint16(unsafe.Sizeof(cur))
+	if r1, _, _ := dispProcEnumDisplaySettingsW.Call(devPtr, uintptr(dispEnumCurrentSettings), uintptr(unsafe.Pointer(&cur))); r1 != 0 {
+		curW = int(cur.dmPelsWidth)
+		curH = int(cur.dmPelsHeight)
+	}
+
+	var reg winDevModeW
+	reg.dmSize = uint16(unsafe.Sizeof(reg))
+	if r1, _, _ := dispProcEnumDisplaySettingsW.Call(devPtr, uintptr(dispEnumRegistrySettings), uintptr(unsafe.Pointer(&reg))); r1 != 0 && reg.dmPelsWidth > 0 && reg.dmPelsHeight > 0 {
+		nativeW = int(reg.dmPelsWidth)
+		nativeH = int(reg.dmPelsHeight)
+	}
+
+	dispModeMu.Lock()
+	if orig, ok := savedOrigModes[devName]; ok && orig.dmPelsWidth > 0 && orig.dmPelsHeight > 0 {
+		nativeW = int(orig.dmPelsWidth)
+		nativeH = int(orig.dmPelsHeight)
+	}
+	dispModeMu.Unlock()
+
+	if nativeW == 0 || nativeH == 0 {
+		nativeW, nativeH = curW, curH
+	}
+	return curW, curH, nativeW, nativeH
 }
 
 // RestorePhysicalDisplayMode restores any previously switched displays to their original
-// snapshotted DEVMODEW and clears the saved state. Safe and idempotent if never switched.
+// snapshotted DEVMODEW (or Windows Registry native mode if the agent restarted while switched)
+// and clears the saved state. Safe and idempotent if already at native resolution.
 func RestorePhysicalDisplayMode() (restored bool, err error) {
 	dispModeMu.Lock()
 	defer dispModeMu.Unlock()
 
 	if len(savedOrigModes) == 0 {
+		// Fallback after agent restart/OTA: check if live primary display differs from Registry native mode.
+		var cur, reg winDevModeW
+		cur.dmSize = uint16(unsafe.Sizeof(cur))
+		reg.dmSize = uint16(unsafe.Sizeof(reg))
+		rCur, _, _ := dispProcEnumDisplaySettingsW.Call(0, uintptr(dispEnumCurrentSettings), uintptr(unsafe.Pointer(&cur)))
+		rReg, _, _ := dispProcEnumDisplaySettingsW.Call(0, uintptr(dispEnumRegistrySettings), uintptr(unsafe.Pointer(&reg)))
+		if rCur != 0 && rReg != 0 && reg.dmPelsWidth > 0 && reg.dmPelsHeight > 0 &&
+			(cur.dmPelsWidth != reg.dmPelsWidth || cur.dmPelsHeight != reg.dmPelsHeight) {
+			// Passing lpDevMode=NULL, dwflags=0 instructs Windows to restore Registry defaults.
+			ret, _, _ := dispProcChangeDisplaySettingsE.Call(0, 0, 0, 0, 0)
+			if int32(ret) == dispChangeSuccessful {
+				return true, nil
+			}
+			// Explicit registry DEVMODE fallback if NULL restore returned an error.
+			reg.dmSize = uint16(unsafe.Sizeof(reg))
+			reg.dmFields = dispDMPelsWidth | dispDMPelsHeight
+			if reg.dmBitsPerPel > 0 {
+				reg.dmFields |= dispDMBitsPerPel
+			}
+			if reg.dmDisplayFrequency > 0 {
+				reg.dmFields |= dispDMDisplayFrequency
+			}
+			ret2, _, _ := dispProcChangeDisplaySettingsE.Call(0, uintptr(unsafe.Pointer(&reg)), 0, 0, 0)
+			if int32(ret2) == dispChangeSuccessful {
+				return true, nil
+			}
+			return false, fmt.Errorf("ChangeDisplaySettingsExW registry restore failed: %s", dispChangeErrName(int32(ret2)))
+		}
 		return false, nil
 	}
 
@@ -316,6 +398,10 @@ func RestorePhysicalDisplayMode() (restored bool, err error) {
 		}
 		devPtr := dispDeviceNamePtr(devName)
 		ret, _, _ := dispProcChangeDisplaySettingsE.Call(devPtr, uintptr(unsafe.Pointer(&dm)), 0, 0, 0)
+		if int32(ret) != dispChangeSuccessful {
+			// Fallback: ask Windows directly to restore Registry mode for this device.
+			ret, _, _ = dispProcChangeDisplaySettingsE.Call(devPtr, 0, 0, 0, 0)
+		}
 		if int32(ret) == dispChangeSuccessful {
 			delete(savedOrigModes, devName)
 			if devName == "" {

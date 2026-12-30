@@ -176,6 +176,19 @@ func NewPeerSession(sessionID, mode string, iceServers []ICEServerJSON, sendSig 
 			ps.mu.Unlock()
 			dc.OnOpen(func() {
 				ps.startCursorPoller(dc)
+				// Push fresh display geometry + native resolution so the browser always has live physical state.
+				go func() {
+					screens := ListDisplays()
+					curW, curH, nativeW, nativeH := GetPhysicalDisplayInfo(0)
+					ps.sendControl(map[string]interface{}{
+						"t":             "screens_update",
+						"screens":       screens,
+						"width":         curW,
+						"height":        curH,
+						"native_width":  nativeW,
+						"native_height": nativeH,
+					})
+				}()
 			})
 			dc.OnClose(func() {
 				ps.stopCursorPoller()
@@ -503,43 +516,75 @@ func (ps *PeerSession) handleControlMessage(raw []byte) {
 		}(enabled)
 	case "display_mode":
 		go func(m ControlMessage) {
-			if m.Restore {
-				restored, err := RestorePhysicalDisplayMode()
-				errMsg := ""
-				if err != nil {
-					errMsg = err.Error()
-				}
-				ps.sendControl(map[string]interface{}{
-					"t":        "display_mode_status",
-					"width":    0,
-					"height":   0,
-					"restored": restored,
-					"error":    errMsg,
-				})
-				if restored && err == nil && ps.videoStreamer != nil {
-					ps.videoStreamer.Restart()
-				}
-				return
-			}
 			ps.mu.Lock()
 			dIdx := ps.displayIdx
 			ps.mu.Unlock()
 			if m.Display != nil {
 				dIdx = *m.Display
 			}
+
+			// Release active DXGI/ddagrab capture cleanly before modeset so Windows display driver
+			// never races with an open IDXGIOutputDuplication handle.
+			shouldRestart := false
+			if ps.videoStreamer != nil {
+				vcfg := ps.videoStreamer.GetConfig()
+				if vcfg.Enabled && !vcfg.Paused {
+					shouldRestart = true
+					ps.videoStreamer.Stop()
+				}
+			}
+
+			if m.Restore {
+				restored, err := RestorePhysicalDisplayMode()
+				if restored && err == nil {
+					time.Sleep(350 * time.Millisecond)
+				}
+				curW, curH, nativeW, nativeH := GetPhysicalDisplayInfo(dIdx)
+				screens := ListDisplays()
+				errMsg := ""
+				if err != nil {
+					errMsg = err.Error()
+				}
+				ps.sendControl(map[string]interface{}{
+					"t":             "display_mode_status",
+					"width":         curW,
+					"height":        curH,
+					"native_width":  nativeW,
+					"native_height": nativeH,
+					"restored":      restored,
+					"screens":       screens,
+					"error":         errMsg,
+				})
+				if shouldRestart && ps.videoStreamer != nil {
+					ps.videoStreamer.Restart()
+				}
+				return
+			}
+
 			actualW, actualH, err := SetPhysicalDisplayMode(dIdx, m.Width, m.Height)
+			if err == nil {
+				time.Sleep(350 * time.Millisecond)
+			}
+			curW, curH, nativeW, nativeH := GetPhysicalDisplayInfo(dIdx)
+			if curW > 0 && curH > 0 {
+				actualW, actualH = curW, curH
+			}
+			screens := ListDisplays()
 			errMsg := ""
 			if err != nil {
 				errMsg = err.Error()
 			}
 			ps.sendControl(map[string]interface{}{
-				"t":        "display_mode_status",
-				"width":    actualW,
-				"height":   actualH,
-				"restored": false,
-				"error":    errMsg,
+				"t":             "display_mode_status",
+				"width":         actualW,
+				"height":        actualH,
+				"native_width":  nativeW,
+				"native_height": nativeH,
+				"restored":      false,
+				"screens":       screens,
+				"error":         errMsg,
 			})
-			if err == nil && ps.videoStreamer != nil {
+			if shouldRestart && ps.videoStreamer != nil {
 				ps.videoStreamer.Restart()
 			}
 		}(msg)

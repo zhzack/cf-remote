@@ -93,7 +93,20 @@ export interface RemoteSessionCallbacks {
   onTerminalExit?: (code: number) => void;
   onCursorShape?: (shape: string) => void;
   onPrivacyStatus?: (enabled: boolean, mode: string, error?: string) => void;
-  onDisplayModeStatus?: (width: number, height: number, restored: boolean, error?: string) => void;
+  onDisplayModeStatus?: (
+    width: number,
+    height: number,
+    restored: boolean,
+    error?: string,
+    meta?: { nativeWidth?: number; nativeHeight?: number; screens?: ScreenDesc[] }
+  ) => void;
+  onPhysicalDisplayInfo?: (info: {
+    width: number;
+    height: number;
+    nativeWidth: number;
+    nativeHeight: number;
+    screens?: ScreenDesc[];
+  }) => void;
   onFilesReady?: (ready: boolean) => void;
   onError?: (msg: string) => void;
 }
@@ -424,12 +437,33 @@ export class RemoteRTCClient {
             typeof msg.error === 'string' && msg.error ? msg.error : undefined
           );
         } else if (kind === 'display_mode_status') {
+          const screens = Array.isArray(msg.screens) ? (msg.screens as ScreenDesc[]) : undefined;
+          if (screens && screens.length > 0) {
+            this.cb.onPeerSysInfo?.(screens);
+          }
           this.cb.onDisplayModeStatus?.(
             Number(msg.width || 0),
             Number(msg.height || 0),
             Boolean(msg.restored),
-            typeof msg.error === 'string' && msg.error ? msg.error : undefined
+            typeof msg.error === 'string' && msg.error ? msg.error : undefined,
+            {
+              nativeWidth: Number(msg.native_width || 0) || undefined,
+              nativeHeight: Number(msg.native_height || 0) || undefined,
+              screens,
+            }
           );
+        } else if (kind === 'screens_update') {
+          const screens = Array.isArray(msg.screens) ? (msg.screens as ScreenDesc[]) : undefined;
+          if (screens && screens.length > 0) {
+            this.cb.onPeerSysInfo?.(screens);
+          }
+          this.cb.onPhysicalDisplayInfo?.({
+            width: Number(msg.width || 0),
+            height: Number(msg.height || 0),
+            nativeWidth: Number(msg.native_width || 0),
+            nativeHeight: Number(msg.native_height || 0),
+            screens,
+          });
         }
       } catch {}
     };
