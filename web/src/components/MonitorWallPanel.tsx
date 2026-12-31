@@ -87,7 +87,7 @@ function formatUptime(sec?: number): string {
 function barColor(pct: number): string {
   if (pct >= 88) return 'bg-rose-500';
   if (pct >= 70) return 'bg-amber-500';
-  return 'bg-sky-500';
+  return 'bg-primary';
 }
 
 /**
@@ -233,7 +233,7 @@ const LivePreviewTile: React.FC<{
 
       {route === 'connecting' && !errMsg && (
         <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/65 gap-2 text-xs text-slate-300">
-          <div className="w-5 h-5 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+          <div className="w-5 h-5 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
           <span>正在建立低耗硬编实况流...</span>
         </div>
       )}
@@ -266,7 +266,7 @@ const LivePreviewTile: React.FC<{
       </button>
 
       <div className="absolute inset-0 pointer-events-none bg-black/0 group-hover:bg-black/25 transition flex items-center justify-center">
-        <span className="opacity-0 group-hover:opacity-100 transition px-3 py-1.5 rounded-xl bg-sky-600/95 text-white text-xs font-medium inline-flex items-center gap-1.5 shadow-lg">
+        <span className="opacity-0 group-hover:opacity-100 transition px-3 py-1.5 rounded-xl bg-secondary text-white text-xs font-medium inline-flex items-center gap-1.5 shadow-lg">
           <Monitor className="w-3.5 h-3.5" />
           进入全屏控制
         </span>
@@ -500,13 +500,13 @@ export const MonitorWallPanel: React.FC<Props> = ({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-white flex items-center gap-2">
-            <LayoutGrid className="w-4 h-4 text-sky-400" />
+            <LayoutGrid className="w-4 h-4 text-foreground/90" />
             多设备实时监控墙
             <span className="px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-normal">
               在线 {onlineCount} / {filteredDevices.length}
             </span>
             {livePreviewIds.length > 0 && (
-              <span className="px-2 py-0.5 rounded-full text-[11px] bg-sky-500/15 text-sky-300 border border-sky-500/35 font-normal">
+              <span className="px-2 py-0.5 rounded-full text-[11px] bg-secondary text-foreground/90 border border-border font-normal">
                 实况预览 {livePreviewIds.length}/{MAX_CONCURRENT_LIVE_PREVIEWS}
               </span>
             )}
@@ -528,7 +528,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                 onClick={() => setRefreshMs(opt.value)}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-medium transition ${
                   refreshMs === opt.value
-                    ? 'bg-sky-600 text-white'
+                    ? 'bg-primary text-primary-foreground'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -546,7 +546,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition"
             title="使用无闪烁 DXGI 抓拍在线桌面（高负载设备会自动避让）"
           >
-            <Camera className={`w-3.5 h-3.5 ${refreshingAll ? 'animate-pulse text-sky-400' : ''}`} />
+            <Camera className={`w-3.5 h-3.5 ${refreshingAll ? 'animate-pulse text-foreground/90' : ''}`} />
             抓拍全部
           </button>
         </div>
@@ -561,7 +561,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
               onClick={() => setSelectedGroup(g)}
               className={`px-3 py-1 rounded-full text-xs font-medium transition ${
                 selectedGroup === g
-                  ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                  ? 'bg-secondary text-foreground/90 border border-border'
                   : 'bg-slate-800/50 text-slate-400 border border-slate-800 hover:text-slate-200'
               }`}
             >
@@ -611,9 +611,9 @@ export const MonitorWallPanel: React.FC<Props> = ({
                 className={`rounded-2xl border flex flex-col overflow-hidden transition ${
                   d.online
                     ? isLive
-                      ? 'border-sky-500/60 bg-[#111929]/95 shadow-[0_0_24px_rgba(14,165,233,0.12)]'
-                      : 'border-slate-700/80 bg-[#111929]/95 hover:border-sky-500/45'
-                    : 'border-slate-800/80 bg-[#0c1220]/75 opacity-85'
+                      ? 'border-border bg-secondary/95 shadow-[0_0_24px_rgba(14,165,233,0.12)]'
+                      : 'border-slate-700/80 bg-secondary/95 hover:border-foreground/30'
+                    : 'border-slate-800/80 bg-card/75 opacity-85'
                 }`}
               >
                 {/* Card Header */}
@@ -642,7 +642,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                           className={`inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-medium transition ${
                             isLive
                               ? 'bg-rose-500/20 border-rose-500/40 text-rose-300 hover:bg-rose-500/30'
-                              : 'bg-sky-500/15 border-sky-500/35 text-sky-300 hover:bg-sky-500/25'
+                              : 'bg-secondary border-border text-foreground/90 hover:bg-accent'
                           }`}
                           title={
                             isLive
@@ -657,10 +657,10 @@ export const MonitorWallPanel: React.FC<Props> = ({
                           <button
                             onClick={() => fetchSnapshotOne(d, true)}
                             disabled={snap?.loading}
-                            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-sky-300 transition"
+                            className="p-1 rounded hover:bg-slate-800 text-slate-400 hover:text-foreground/90 transition"
                             title="无闪烁单帧抓拍（DXGI）"
                           >
-                            <Camera className={`w-3 h-3 ${snap?.loading ? 'animate-pulse text-sky-400' : ''}`} />
+                            <Camera className={`w-3 h-3 ${snap?.loading ? 'animate-pulse text-foreground/90' : ''}`} />
                           </button>
                         )}
                       </>
@@ -669,7 +669,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                 </div>
 
                 {/* Live Video Stream / Zero-Flicker Snapshot / Telemetry Area */}
-                <div className="relative aspect-video bg-[#070b13] flex items-center justify-center overflow-hidden">
+                <div className="relative aspect-video bg-background flex items-center justify-center overflow-hidden">
                   {!d.online ? (
                     <div className="flex flex-col items-center justify-center gap-2 text-slate-500 px-4 text-center">
                       <WifiOff className="w-7 h-7 text-slate-600" />
@@ -699,7 +699,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                         className="w-full h-full object-contain bg-black"
                       />
                       <div className="absolute inset-0 bg-black/0 group-hover:bg-black/35 transition flex items-center justify-center">
-                        <span className="opacity-0 group-hover:opacity-100 transition px-3 py-1.5 rounded-xl bg-sky-600/95 text-white text-xs font-medium inline-flex items-center gap-1.5 shadow-lg">
+                        <span className="opacity-0 group-hover:opacity-100 transition px-3 py-1.5 rounded-xl bg-secondary text-white text-xs font-medium inline-flex items-center gap-1.5 shadow-lg">
                           <Monitor className="w-3.5 h-3.5" />
                           进入远程桌面
                         </span>
@@ -718,14 +718,14 @@ export const MonitorWallPanel: React.FC<Props> = ({
                     </div>
                   ) : d.has_display ? (
                     /* Zero-overhead idle desktop card: invites Live Stream or on-demand DXGI snapshot */
-                    <div className="w-full h-full p-4 bg-gradient-to-br from-[#0b1322] via-[#0d1729] to-[#090f1c] flex flex-col items-center justify-center gap-2.5 text-center">
+                    <div className="w-full h-full p-4 bg-gradient-to-br from-card via-background to-background flex flex-col items-center justify-center gap-2.5 text-center">
                       {snap?.skipped_busy ? (
                         <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-500/15 border border-amber-500/35 text-[11px] text-amber-200">
                           <ShieldCheck className="w-3.5 h-3.5" />
                           {snap.busy_reason || '高负载保护中，已跳过后台抓图'}
                         </div>
                       ) : snap?.prefer_live_stream ? (
-                        <div className="text-[11px] text-sky-300 px-3">
+                        <div className="text-[11px] text-foreground/90 px-3">
                           {snap.busy_reason || 'Wayland 桌面请直接开启低耗实况流'}
                         </div>
                       ) : snap?.error ? (
@@ -740,7 +740,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                         <button
                           type="button"
                           onClick={() => toggleLivePreview(d)}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition shadow"
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition shadow"
                         >
                           <Play className="w-3.5 h-3.5 fill-current" />
                           开启实况流 (零闪烁)
@@ -752,7 +752,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                             onClick={() => fetchSnapshotOne(d, true)}
                             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs transition"
                           >
-                            <Camera className={`w-3.5 h-3.5 ${snap?.loading ? 'animate-pulse text-sky-400' : ''}`} />
+                            <Camera className={`w-3.5 h-3.5 ${snap?.loading ? 'animate-pulse text-foreground/90' : ''}`} />
                             拍一张
                           </button>
                         )}
@@ -762,11 +762,11 @@ export const MonitorWallPanel: React.FC<Props> = ({
                     /* Headless Linux / NAS Server Telemetry Graphic */
                     <div
                       onClick={() => onConnect(d, 'terminal')}
-                      className="w-full h-full p-4 bg-gradient-to-br from-[#0b1324] via-[#0d1729] to-[#0a101d] flex flex-col justify-between cursor-pointer"
+                      className="w-full h-full p-4 bg-gradient-to-br from-card via-background to-background flex flex-col justify-between cursor-pointer"
                     >
                       <div className="flex items-center justify-between">
-                        <div className="inline-flex items-center gap-2 text-indigo-300">
-                          <div className="w-8 h-8 rounded-xl bg-indigo-500/15 border border-indigo-500/30 flex items-center justify-center">
+                        <div className="inline-flex items-center gap-2 text-foreground/90">
+                          <div className="w-8 h-8 rounded-xl bg-secondary border border-border flex items-center justify-center">
                             <Server className="w-4 h-4" />
                           </div>
                           <div>
@@ -776,7 +776,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                             </div>
                           </div>
                         </div>
-                        <span className="px-2 py-0.5 rounded-full bg-indigo-500/15 border border-indigo-500/30 text-[10px] text-indigo-300 font-mono">
+                        <span className="px-2 py-0.5 rounded-full bg-secondary border border-border text-[10px] text-foreground/90 font-mono">
                           运行 {formatUptime(hw?.uptime_sec)}
                         </span>
                       </div>
@@ -784,7 +784,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                       <div className="grid grid-cols-3 gap-2 text-center">
                         <div className="rounded-xl border border-slate-800 bg-slate-950/60 py-2 px-1">
                           <div className="text-[10px] text-slate-400">CPU</div>
-                          <div className="text-sm font-mono font-bold text-sky-300 mt-0.5">
+                          <div className="text-sm font-mono font-bold text-foreground/90 mt-0.5">
                             {hw ? `${cpuPct}%` : '-'}
                           </div>
                         </div>
@@ -796,7 +796,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                         </div>
                         <div className="rounded-xl border border-slate-800 bg-slate-950/60 py-2 px-1">
                           <div className="text-[10px] text-slate-400">磁盘</div>
-                          <div className="text-sm font-mono font-bold text-violet-300 mt-0.5">
+                          <div className="text-sm font-mono font-bold text-foreground/90 mt-0.5">
                             {hw && hw.disk_total_gb > 0 ? `${diskPct}%` : '-'}
                           </div>
                         </div>
@@ -810,13 +810,13 @@ export const MonitorWallPanel: React.FC<Props> = ({
                 </div>
 
                 {/* Live Telemetry Progress Bars */}
-                <div className="px-3.5 py-3 space-y-2 text-[11px] bg-[#0e1524]">
+                <div className="px-3.5 py-3 space-y-2 text-[11px] bg-card">
                   {hw ? (
                     <>
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-slate-300">
                           <span className="inline-flex items-center gap-1 text-slate-400">
-                            <Cpu className="w-3 h-3 text-sky-400" />
+                            <Cpu className="w-3 h-3 text-foreground/90" />
                             CPU
                           </span>
                           <span className="font-mono">{cpuPct}%</span>
@@ -853,7 +853,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                         <div className="space-y-1">
                           <div className="flex items-center justify-between text-slate-300">
                             <span className="inline-flex items-center gap-1 text-slate-400">
-                              <HardDrive className="w-3 h-3 text-violet-400" />
+                              <HardDrive className="w-3 h-3 text-foreground/90" />
                               磁盘
                             </span>
                             <span className="font-mono text-[10px]">
@@ -882,7 +882,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                           {gpuPct !== null && (
                             <div className="h-1.5 rounded-full bg-slate-800 overflow-hidden">
                               <div
-                                className="h-full rounded-full bg-indigo-500 transition-all"
+                                className="h-full rounded-full bg-primary transition-all"
                                 style={{ width: `${gpuPct}%` }}
                               />
                             </div>
@@ -898,14 +898,14 @@ export const MonitorWallPanel: React.FC<Props> = ({
                 </div>
 
                 {/* Quick Action Strip */}
-                <div className="px-3.5 py-2.5 border-t border-slate-800/90 bg-[#0b111e] flex items-center justify-between gap-1.5 text-xs">
+                <div className="px-3.5 py-2.5 border-t border-slate-800/90 bg-card flex items-center justify-between gap-1.5 text-xs">
                   {d.online ? (
                     <>
                       <div className="flex items-center gap-1.5">
                         {d.has_display && (
                           <button
                             onClick={() => onConnect(d, 'full')}
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-medium transition"
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-[11px] font-medium transition"
                           >
                             <Monitor className="w-3 h-3" />
                             桌面
@@ -923,7 +923,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                       <div className="flex items-center gap-1 relative">
                         <button
                           onClick={() => onShareDevice(d)}
-                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/35 text-indigo-300 text-[11px] transition"
+                          className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-secondary hover:bg-accent border border-border text-foreground/90 text-[11px] transition"
                           title="生成临时访客分享链接"
                         >
                           <Share2 className="w-3 h-3" />
@@ -944,7 +944,7 @@ export const MonitorWallPanel: React.FC<Props> = ({
                         {openPowerMenuId === d.id && (
                           <div
                             onClick={(e) => e.stopPropagation()}
-                            className="absolute right-0 bottom-9 z-30 w-32 rounded-xl border border-slate-700 bg-[#111929] p-1.5 shadow-2xl space-y-0.5"
+                            className="absolute right-0 bottom-9 z-30 w-32 rounded-xl border border-slate-700 bg-secondary p-1.5 shadow-2xl space-y-0.5"
                           >
                             {POWER_ACTIONS.map((pa) => {
                               const Icon = pa.icon;

@@ -91,7 +91,7 @@ export const ServicesPanel: React.FC<Props> = ({ devices, preselectedDeviceId, o
       {/* Create form */}
       <form
         onSubmit={handleCreate}
-        className="rounded-2xl border border-slate-800 bg-[#0f1624] p-5 space-y-4"
+        className="rounded-2xl border border-slate-800 bg-card p-5 space-y-4"
       >
         <div className="flex items-center justify-between">
           <div>
@@ -213,7 +213,7 @@ export const ServicesPanel: React.FC<Props> = ({ devices, preselectedDeviceId, o
           <button
             type="submit"
             disabled={creating || !deviceId}
-            className="inline-flex items-center justify-center gap-1.5 py-2 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium transition"
+            className="inline-flex items-center justify-center gap-1.5 py-2 px-4 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-xs font-medium transition"
           >
             <Plus className="w-4 h-4" />
             {creating ? '创建中...' : '分配子域名'}
@@ -231,13 +231,13 @@ export const ServicesPanel: React.FC<Props> = ({ devices, preselectedDeviceId, o
           services.map((s) => (
             <div
               key={s.id}
-              className="rounded-2xl border border-slate-800 bg-[#111929]/90 p-4 flex flex-col justify-between gap-3"
+              className="rounded-2xl border border-slate-800 bg-secondary/90 p-4 flex flex-col justify-between gap-3"
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <Globe className="w-4 h-4 text-sky-400 shrink-0" />
+                      <Globe className="w-4 h-4 text-foreground/90 shrink-0" />
                       <h4 className="font-semibold text-sm text-white truncate">{s.name}</h4>
                     </div>
                     <div className="text-[11px] text-slate-400 mt-0.5 flex items-center gap-1.5">
@@ -246,7 +246,7 @@ export const ServicesPanel: React.FC<Props> = ({ devices, preselectedDeviceId, o
                       <span className="inline-flex items-center gap-0.5 text-slate-300">
                         {s.auth_mode === 'sso' ? (
                           <>
-                            <Shield className="w-3 h-3 text-sky-400" /> SSO
+                            <Shield className="w-3 h-3 text-foreground/90" /> SSO
                           </>
                         ) : s.auth_mode === 'password' ? (
                           <>
@@ -267,7 +267,7 @@ export const ServicesPanel: React.FC<Props> = ({ devices, preselectedDeviceId, o
                 </div>
 
                 <div className="mt-3 space-y-1.5 rounded-xl bg-slate-950/70 border border-slate-800/80 p-2.5 text-[11px] font-mono">
-                  <div className="text-sky-300 truncate">{s.url}</div>
+                  <div className="text-foreground/90 truncate">{s.url}</div>
                   <div className="text-slate-400 truncate">目标：{s.target_url}</div>
                   {s.lan_url && <div className="text-emerald-400/90 truncate">内网：{s.lan_url}</div>}
                 </div>
@@ -289,7 +289,7 @@ export const ServicesPanel: React.FC<Props> = ({ devices, preselectedDeviceId, o
                   href={s.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex-1 inline-flex items-center justify-center gap-1 py-2 rounded-xl bg-sky-600/90 hover:bg-sky-500 text-white text-xs font-medium transition"
+                  className="flex-1 inline-flex items-center justify-center gap-1 py-2 rounded-xl bg-secondary hover:bg-primary text-primary-foreground text-xs font-medium transition"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
                   {s.same_lan_hint ? '智能/公网打开' : '公网打开'}

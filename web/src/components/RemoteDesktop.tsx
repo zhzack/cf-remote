@@ -1587,9 +1587,9 @@ export const RemoteDesktop: React.FC<Props> = ({
       case 'p2p':
         return { text: 'P2P 直连', icon: Wifi, cls: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' };
       case 'turn':
-        return { text: 'ECS 中继', icon: Wifi, cls: 'bg-sky-500/15 text-sky-300 border-sky-500/30' };
+        return { text: 'ECS 中继', icon: Wifi, cls: 'bg-secondary text-foreground/90 border-border' };
       case 'wss-fallback':
-        return { text: 'WSS 终端', icon: Wifi, cls: 'bg-violet-500/15 text-violet-300 border-violet-500/30' };
+        return { text: 'WSS 终端', icon: Wifi, cls: 'bg-secondary text-foreground/90 border-border' };
       case 'error':
       case 'disconnected':
         return { text: '已断开', icon: Wifi, cls: 'bg-rose-500/15 text-rose-300 border-rose-500/30' };
@@ -1643,7 +1643,7 @@ export const RemoteDesktop: React.FC<Props> = ({
     showAudioMenu;
 
   return (
-    <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-[#060910] select-none overflow-hidden">
+    <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-background select-none overflow-hidden">
       {/* Hidden live WebRTC audio player (system audio / remote mic) */}
       <audio ref={audioElRef} autoPlay playsInline className="hidden" />
       {/* Subtle top-center pull-tab when HUD is hidden (click or press Ctrl+Alt+H to reveal) */}
@@ -1653,7 +1653,7 @@ export const RemoteDesktop: React.FC<Props> = ({
           title="点击或按 Ctrl + Alt + H 唤出顶部控制栏"
           className="fixed top-0 left-1/2 -translate-x-1/2 z-40 group px-4 py-1 rounded-b-xl bg-slate-900/55 hover:bg-slate-900/95 border-x border-b border-slate-700/50 text-[10px] text-slate-300/75 hover:text-white backdrop-blur transition-all flex items-center gap-1.5"
         >
-          <span className="w-6 h-1 rounded-full bg-slate-400/70 group-hover:bg-sky-400 transition" />
+          <span className="w-6 h-1 rounded-full bg-slate-400/70 group-hover:bg-primary/90 transition" />
           <span className="hidden group-hover:inline">Ctrl+Alt+H 呼出控制栏</span>
         </button>
       )}
@@ -1663,8 +1663,8 @@ export const RemoteDesktop: React.FC<Props> = ({
         <div
           className={`${
             activeView !== 'terminal' && !hudPinned
-              ? 'absolute top-0 inset-x-0 z-40 bg-[#0d1424]/92 backdrop-blur-md shadow-2xl'
-              : 'relative bg-[#0d1424]'
+              ? 'absolute top-0 inset-x-0 z-40 bg-card/92 backdrop-blur-md shadow-2xl'
+              : 'relative bg-card'
           } flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 text-xs overflow-x-auto`}
         >
         <div className="flex items-center gap-2 shrink-0">
@@ -1687,7 +1687,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             <span
               className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[11px] font-medium ${
                 readOnly
-                  ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                  ? 'border-border bg-secondary text-foreground/90'
                   : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
               }`}
             >
@@ -1707,7 +1707,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                     onClick={() => applyVideoPreset({ display: sc.index })}
                     className={`px-2 py-1 rounded-l-md text-[11px] font-medium transition ${
                       videoPreset.display === sc.index
-                        ? 'bg-sky-600 text-white'
+                        ? 'bg-primary text-primary-foreground'
                         : 'text-slate-300 hover:bg-slate-800'
                     }`}
                     title={`切换到显示器 ${sc.index + 1} (${sc.width}×${sc.height})`}
@@ -1718,8 +1718,8 @@ export const RemoteDesktop: React.FC<Props> = ({
                     onClick={() => openDisplayInNewWindow(sc.index)}
                     className={`px-1 py-1 rounded-r-md transition border-l border-slate-700/60 ${
                       videoPreset.display === sc.index
-                        ? 'bg-sky-700 hover:bg-sky-500 text-white'
-                        : 'text-slate-400 hover:bg-slate-800 hover:text-white'
+                        ? 'bg-primary hover:bg-primary text-primary-foreground'
+                        : 'text-slate-400 hover:bg-slate-800 hover:text-primary-foreground'
                     }`}
                     title={`在新窗口中同时打开屏 ${sc.index + 1}（可多屏并行显示）`}
                   >
@@ -1744,7 +1744,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                     </>
                   )}
                   <span className="text-slate-600">·</span>
-                  <span className="text-sky-300">{stats.fps}fps</span>
+                  <span className="text-foreground/90">{stats.fps}fps</span>
                   <span className="text-slate-600">·</span>
                   <span className="text-amber-300">
                     {stats.bitrateMbps >= 1
@@ -1769,7 +1769,7 @@ export const RemoteDesktop: React.FC<Props> = ({
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
                 inputOnly
                   ? 'border-emerald-500/50 bg-emerald-600 hover:bg-emerald-500 text-white shadow-sm'
-                  : 'border-sky-500/35 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200'
+                  : 'border-border bg-secondary hover:bg-accent text-foreground/90'
               }`}
               title={
                 inputOnly
@@ -1828,12 +1828,12 @@ export const RemoteDesktop: React.FC<Props> = ({
               }}
               className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium transition ${
                 showFileManager
-                  ? 'border-sky-500/60 bg-sky-600 text-white shadow-sm'
+                  ? 'border-border bg-primary text-primary-foreground shadow-sm'
                   : 'border-slate-700/80 bg-slate-800 hover:bg-slate-700 text-slate-200'
               }`}
               title="打开远端文件管理（浏览、双向传输、拖拽上传）"
             >
-              <FolderOpen className={`w-3.5 h-3.5 ${showFileManager ? 'text-white' : 'text-sky-400'}`} />
+              <FolderOpen className={`w-3.5 h-3.5 ${showFileManager ? 'text-white' : 'text-foreground/90'}`} />
               <span>文件</span>
             </button>
           )}
@@ -1898,7 +1898,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   key={m.id}
                   onClick={() => applyDisplayFit(m.id)}
                   className={`px-2 py-1 rounded-md transition ${
-                    displayFit === m.id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                    displayFit === m.id ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-primary-foreground'
                   }`}
                   title={
                     m.id === 'fit'
@@ -1925,7 +1925,7 @@ export const RemoteDesktop: React.FC<Props> = ({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition"
               title="调节帧率、画质与缩放比例"
             >
-              <Sliders className="w-3.5 h-3.5 text-sky-400" />
+              <Sliders className="w-3.5 h-3.5 text-foreground/90" />
               <span className="font-mono text-[11px]">
                 {videoPreset.fps}fps · {videoPreset.quality}%
               </span>
@@ -1941,7 +1941,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   if (!videoPreset.enabled && !inputOnlyRef.current) applyVideoPreset({ enabled: true });
                 }}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition ${
-                  activeView === 'desktop' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                  activeView === 'desktop' ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-primary-foreground'
                 }`}
               >
                 <Monitor className="w-3.5 h-3.5" />
@@ -1950,7 +1950,7 @@ export const RemoteDesktop: React.FC<Props> = ({
               <button
                 onClick={() => setActiveView('terminal')}
                 className={`inline-flex items-center gap-1 px-2 py-1 rounded-md transition ${
-                  activeView === 'terminal' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                  activeView === 'terminal' ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-primary-foreground'
                 }`}
               >
                 <Terminal className="w-3.5 h-3.5" />
@@ -1962,7 +1962,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   if (!videoPreset.enabled && !inputOnlyRef.current) applyVideoPreset({ enabled: true });
                 }}
                 className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md transition ${
-                  activeView === 'split' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                  activeView === 'split' ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-primary-foreground'
                 }`}
               >
                 分屏
@@ -1981,7 +1981,7 @@ export const RemoteDesktop: React.FC<Props> = ({
               className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition"
               title="使用系统自带远程桌面（Windows RDP 3389 / macOS 屏幕共享 VNC 5900）"
             >
-              <Laptop className="w-3.5 h-3.5 text-violet-400" />
+              <Laptop className="w-3.5 h-3.5 text-foreground/90" />
               <span className="hidden md:inline text-[11px]">系统原生远程</span>
             </button>
           )}
@@ -2045,7 +2045,7 @@ export const RemoteDesktop: React.FC<Props> = ({
 
       {/* Popover: Live Audio (System Audio + Remote Mic + Volume) */}
       {showAudioMenu && (
-        <div className="absolute right-3 top-12 z-50 w-72 max-w-[94vw] rounded-xl border border-slate-700 bg-[#111929] p-3.5 shadow-2xl space-y-3 text-xs">
+        <div className="absolute right-3 top-12 z-50 w-72 max-w-[94vw] rounded-xl border border-slate-700 bg-secondary p-3.5 shadow-2xl space-y-3 text-xs">
           <div className="flex items-center justify-between font-medium text-white">
             <span className="inline-flex items-center gap-1.5">
               <Volume2 className="w-3.5 h-3.5 text-emerald-400" />
@@ -2120,7 +2120,7 @@ export const RemoteDesktop: React.FC<Props> = ({
 
       {/* Popover: Native OS Remote (RDP 3389 / VNC 5900) */}
       {showNativeRemote && (
-        <div className="absolute right-3 top-12 z-50 w-96 max-w-[94vw] rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3 text-xs">
+        <div className="absolute right-3 top-12 z-50 w-96 max-w-[94vw] rounded-xl border border-slate-700 bg-secondary p-4 shadow-2xl space-y-3 text-xs">
           <div className="flex items-center justify-between font-medium text-white">
             <span>系统自带原生远程（RDP / VNC 隧道）</span>
             <button onClick={() => setShowNativeRemote(false)}>
@@ -2133,8 +2133,8 @@ export const RemoteDesktop: React.FC<Props> = ({
 
           <div className="space-y-2">
             {ticket.device.os !== 'darwin' && (
-              <div className="rounded-lg border border-sky-500/30 bg-slate-950/80 p-2.5 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] text-sky-300 font-medium">
+              <div className="rounded-lg border border-border bg-slate-950/80 p-2.5 space-y-1.5">
+                <div className="flex items-center justify-between text-[11px] text-foreground/90 font-medium">
                   <span>Windows / Linux 原生远程桌面 (RDP 3389)</span>
                   <button
                     onClick={() => copyCmd('rdp', `remote-agent tcp-proxy ${deviceHost} 3389 -L 13389`)}
@@ -2154,7 +2154,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             )}
 
             <div className="rounded-lg border border-slate-800 bg-slate-950/80 p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-violet-300 font-medium">
+              <div className="flex items-center justify-between text-[11px] text-foreground/90 font-medium">
                 <span>macOS 屏幕共享 / VNC (5900)</span>
                 <button
                   onClick={() => copyCmd('vnc', `remote-agent tcp-proxy ${deviceHost} 5900 -L 15900`)}
@@ -2177,7 +2177,7 @@ export const RemoteDesktop: React.FC<Props> = ({
 
       {/* Popover: Hotkeys */}
       {showHotkeys && (
-        <div className="absolute right-3 top-12 z-50 w-60 rounded-xl border border-slate-700 bg-[#111929] p-3 shadow-2xl space-y-2">
+        <div className="absolute right-3 top-12 z-50 w-60 rounded-xl border border-slate-700 bg-secondary p-3 shadow-2xl space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-slate-300">
             <span>发送系统组合键</span>
             <button onClick={() => setShowHotkeys(false)}>
@@ -2201,7 +2201,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   clientRef.current?.sendHotkey(hk.keys);
                   setShowHotkeys(false);
                 }}
-                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-sky-600 text-slate-200 hover:text-white text-xs transition"
+                className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-primary text-slate-200 hover:text-primary-foreground text-xs transition"
               >
                 {hk.label}
               </button>
@@ -2212,7 +2212,7 @@ export const RemoteDesktop: React.FC<Props> = ({
 
       {/* Popover: Clipboard */}
       {showClipboard && (
-        <div className="absolute right-3 top-12 z-50 w-72 rounded-xl border border-slate-700 bg-[#111929] p-3 shadow-2xl space-y-2">
+        <div className="absolute right-3 top-12 z-50 w-72 rounded-xl border border-slate-700 bg-secondary p-3 shadow-2xl space-y-2">
           <div className="flex items-center justify-between text-xs font-medium text-slate-300">
             <span>写入远端剪贴板</span>
             <button onClick={() => setShowClipboard(false)}>
@@ -2224,7 +2224,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             value={clipText}
             onChange={(e) => setClipText(e.target.value)}
             placeholder="输入要发送到远端剪贴板的文本..."
-            className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+            className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2 text-xs text-slate-100 focus:border-foreground/40 focus:outline-none"
           />
           <button
             onClick={() => {
@@ -2233,7 +2233,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                 setShowClipboard(false);
               }
             }}
-            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
+            className="w-full inline-flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium"
           >
             <Send className="w-3.5 h-3.5" />
             同步到远端
@@ -2243,7 +2243,7 @@ export const RemoteDesktop: React.FC<Props> = ({
 
       {/* Popover: Fine-grained Quality, FPS, Scale & Multi-Monitor */}
       {showSettings && (
-        <div className="absolute right-3 top-12 z-50 w-80 max-w-[94vw] max-h-[82vh] overflow-y-auto rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3.5 text-xs">
+        <div className="absolute right-3 top-12 z-50 w-80 max-w-[94vw] max-h-[82vh] overflow-y-auto rounded-xl border border-slate-700 bg-secondary p-4 shadow-2xl space-y-3.5 text-xs">
           <div className="flex items-center justify-between font-medium text-slate-100">
             <div className="flex items-center gap-1.5">
               <span>画质、帧率与多屏控制</span>
@@ -2284,7 +2284,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                       onClick={() => applyVideoPreset({ display: sc.index })}
                       className={`flex-1 text-left px-2.5 py-1.5 rounded-lg border transition ${
                         videoPreset.display === sc.index
-                          ? 'bg-sky-600 border-sky-500 text-white'
+                          ? 'bg-primary border-foreground/50 text-primary-foreground'
                           : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
                       }`}
                     >
@@ -2292,7 +2292,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                     </button>
                     <button
                       onClick={() => openDisplayInNewWindow(sc.index)}
-                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-sky-300"
+                      className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-foreground/90"
                       title="在独立新窗口中打开此屏幕"
                     >
                       <ExternalLink className="w-3 h-3" />
@@ -2320,7 +2320,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   onClick={() => applyVideoPreset({ fps: p.fps, quality: p.quality, scale: p.scale })}
                   className={`py-1.5 px-1.5 rounded-lg border text-[11px] transition ${
                     videoPreset.fps === p.fps && videoPreset.quality === p.quality
-                      ? 'bg-sky-600 border-sky-500 text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground'
                       : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
                   }`}
                 >
@@ -2339,7 +2339,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   onClick={() => applyVideoPreset({ fps })}
                   className={`py-1 rounded border font-mono text-[11px] ${
                     videoPreset.fps === fps
-                      ? 'bg-sky-600 border-sky-500 text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground'
                       : 'bg-slate-800 border-slate-700 text-slate-300'
                   }`}
                 >
@@ -2358,7 +2358,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   onClick={() => applyVideoPreset({ quality: q })}
                   className={`py-1 rounded border font-mono text-[11px] ${
                     videoPreset.quality === q
-                      ? 'bg-sky-600 border-sky-500 text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground'
                       : 'bg-slate-800 border-slate-700 text-slate-300'
                   }`}
                 >
@@ -2385,7 +2385,7 @@ export const RemoteDesktop: React.FC<Props> = ({
               return (
                 <>
                   <label className="block text-slate-400 mb-1">
-                    输出分辨率降级（当前 <span className="text-sky-300 font-mono">{outW}×{outH}</span> / 原生 {nativeW}×{nativeH}）
+                    输出分辨率降级（当前 <span className="text-foreground/90 font-mono">{outW}×{outH}</span> / 原生 {nativeW}×{nativeH}）
                   </label>
                   <div className="flex flex-wrap gap-1 mb-1.5">
                     {targets.map((t) => {
@@ -2416,7 +2416,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                         onClick={() => applyVideoPreset({ scale: sc })}
                         className={`py-1 rounded border font-mono text-[10px] ${
                           Math.abs(videoPreset.scale - sc) < 0.03
-                            ? 'bg-sky-600 border-sky-500 text-white'
+                            ? 'bg-primary border-foreground/50 text-primary-foreground'
                             : 'bg-slate-900 border-slate-800 text-slate-400 hover:bg-slate-800'
                         }`}
                       >
@@ -2460,7 +2460,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   onClick={() => applyReleaseHotkey(hk)}
                   className={`px-2 py-1 rounded border text-[10px] font-mono transition ${
                     releaseHotkey.label === hk.label
-                      ? 'bg-sky-600 border-sky-500 text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground'
                       : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
                   }`}
                 >
@@ -2499,8 +2499,8 @@ export const RemoteDesktop: React.FC<Props> = ({
                   className={`py-1.5 px-1 rounded-lg border text-[11px] font-medium transition ${
                     (videoPreset.codec || 'auto') === c.id
                       ? c.id === 'av1'
-                        ? 'bg-indigo-600 border-indigo-500 text-white'
-                        : 'bg-sky-600 border-sky-500 text-white'
+                        ? 'bg-primary border-foreground/50 text-primary-foreground'
+                        : 'bg-primary border-foreground/50 text-primary-foreground'
                       : 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
                   }`}
                 >
@@ -2573,11 +2573,11 @@ export const RemoteDesktop: React.FC<Props> = ({
             const isSwitched = nativePhysW > 0 && nativePhysH > 0 && (curPhysW !== nativePhysW || curPhysH !== nativePhysH);
             const nativeLabel = nativePhysH >= 2100 ? '4K' : nativePhysH >= 1400 ? '2K' : nativePhysH > 0 ? `${nativePhysH}p` : '原生';
             return (
-            <div className="rounded-lg border border-sky-500/25 bg-sky-500/[0.05] p-2.5 space-y-2">
+            <div className="rounded-lg border border-border bg-secondary/[0.05] p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[11px] font-medium text-sky-200">Windows 临时物理分辨率切换</span>
+                <span className="text-[11px] font-medium text-foreground/90">Windows 临时物理分辨率切换</span>
                 {curPhysW > 0 && curPhysH > 0 && (
-                  <span className="font-mono text-[10px] text-sky-300/90">
+                  <span className="font-mono text-[10px] text-foreground/90/90">
                     {curPhysW}×{curPhysH}
                     {isSwitched ? ` (原生 ${nativePhysW}×${nativePhysH})` : ''}
                   </span>
@@ -2591,8 +2591,8 @@ export const RemoteDesktop: React.FC<Props> = ({
                   }
                   className={`py-1.5 px-1.5 rounded-lg border text-[11px] font-medium transition ${
                     is1080
-                      ? 'bg-sky-600 border-sky-400 text-white shadow-sm'
-                      : 'border-slate-700 bg-slate-800 hover:bg-sky-600 hover:border-sky-500 text-slate-200 hover:text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground shadow-sm'
+                      : 'border-slate-700 bg-slate-800 hover:bg-primary hover:border-foreground/30 text-slate-200 hover:text-primary-foreground'
                   }`}
                 >
                   系统 1080p
@@ -2604,8 +2604,8 @@ export const RemoteDesktop: React.FC<Props> = ({
                   }
                   className={`py-1.5 px-1.5 rounded-lg border text-[11px] font-medium transition ${
                     is720
-                      ? 'bg-sky-600 border-sky-400 text-white shadow-sm'
-                      : 'border-slate-700 bg-slate-800 hover:bg-sky-600 hover:border-sky-500 text-slate-200 hover:text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground shadow-sm'
+                      : 'border-slate-700 bg-slate-800 hover:bg-primary hover:border-foreground/30 text-slate-200 hover:text-primary-foreground'
                   }`}
                 >
                   系统 720p
@@ -2647,7 +2647,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                   onClick={() => applyVideoPreset({ mode: m })}
                   className={`py-1 rounded-lg border uppercase ${
                     videoPreset.mode === m
-                      ? 'bg-sky-600 border-sky-500 text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground'
                       : 'bg-slate-800 border-slate-700 text-slate-300'
                   }`}
                 >
@@ -2695,18 +2695,18 @@ export const RemoteDesktop: React.FC<Props> = ({
       >
         {/* Full-viewport Drag & Drop Upload Overlay */}
         {desktopDragOver && !showFileManager && activeView !== 'terminal' && (
-          <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-sky-400 bg-[#090d16]/85 backdrop-blur-md flex flex-col items-center justify-center gap-3 shadow-2xl">
-            <div className="w-14 h-14 rounded-2xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
+          <div className="pointer-events-none absolute inset-3 z-40 rounded-2xl border-2 border-dashed border-foreground/50 bg-background/85 backdrop-blur-md flex flex-col items-center justify-center gap-3 shadow-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-secondary border border-border flex items-center justify-center text-foreground/90">
               <Upload className="w-7 h-7" />
             </div>
             <div className="text-base font-semibold text-white">松开鼠标即可上传到远端桌面</div>
-            <div className="text-xs text-sky-300/80">通过 WebRTC P2P 文件通道加密直传至远端桌面目录</div>
+            <div className="text-xs text-foreground/90/80">通过 WebRTC P2P 文件通道加密直传至远端桌面目录</div>
           </div>
         )}
 
         {/* Active Privacy Mode Floating Indicator Badge */}
         {privacyEnabled && activeView !== 'terminal' && (
-          <div className="absolute top-3 left-3 z-30 inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-[#1a1308]/90 px-3 py-1.5 text-[11px] text-amber-200 shadow-xl backdrop-blur">
+          <div className="absolute top-3 left-3 z-30 inline-flex items-center gap-2 rounded-full border border-amber-400/50 bg-amber-950/70 px-3 py-1.5 text-[11px] text-amber-200 shadow-xl backdrop-blur">
             <Shield className="w-3.5 h-3.5 text-amber-400" />
             <span className="font-medium">隐私防窥已开启 · 远端黑屏保护中</span>
             <button
@@ -2732,18 +2732,18 @@ export const RemoteDesktop: React.FC<Props> = ({
               return (
                 <div
                   key={up.reqId}
-                  className="rounded-xl border border-slate-700/80 bg-[#0f1624]/95 backdrop-blur-md px-3 py-2.5 shadow-2xl space-y-1.5 text-xs"
+                  className="rounded-xl border border-slate-700/80 bg-card/95 backdrop-blur-md px-3 py-2.5 shadow-2xl space-y-1.5 text-xs"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 min-w-0 text-slate-100 font-medium">
-                      <Upload className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <Upload className="w-3.5 h-3.5 text-foreground/90 shrink-0" />
                       <span className="truncate" title={up.name}>
                         {up.name}
                       </span>
                     </span>
                     <span className="font-mono text-[10px] shrink-0">
                       {up.status === 'active' && (
-                        <span className="text-sky-300">
+                        <span className="text-foreground/90">
                           {up.speedMBps.toFixed(2)} MB/s · {pct}%
                         </span>
                       )}
@@ -2759,7 +2759,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                           ? 'bg-rose-500'
                           : up.status === 'done'
                           ? 'bg-emerald-500'
-                          : 'bg-sky-500'
+                          : 'bg-primary'
                       }`}
                     />
                   </div>
@@ -2787,7 +2787,7 @@ export const RemoteDesktop: React.FC<Props> = ({
               }
             }}
             title="点击立即关闭提示"
-            className="absolute top-12 left-1/2 -translate-x-1/2 z-30 cursor-pointer inline-flex items-center gap-2 rounded-full border border-sky-500/45 bg-[#0c1628]/95 hover:bg-[#111f38] px-4 py-1.5 text-xs text-sky-200 shadow-xl backdrop-blur transition"
+            className="absolute top-12 left-1/2 -translate-x-1/2 z-30 cursor-pointer inline-flex items-center gap-2 rounded-full border border-border bg-card/95 hover:bg-secondary px-4 py-1.5 text-xs text-foreground/90 shadow-xl backdrop-blur transition"
           >
             <span>{abrNotice}</span>
             <X className="w-3 h-3 text-slate-400" />
@@ -2801,7 +2801,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             title="点击展开顶部控制栏调整画质/帧率"
             className="pointer-events-auto fixed top-2 right-2 z-30 cursor-pointer rounded-lg border border-slate-700/60 bg-slate-950/65 hover:bg-slate-900/90 backdrop-blur px-2.5 py-1 font-mono text-[10px] text-slate-200 flex items-center gap-1.5 transition"
           >
-            <span className={activeNetKind === 'lan' ? 'text-emerald-400' : 'text-sky-400'}>
+            <span className={activeNetKind === 'lan' ? 'text-emerald-400' : 'text-foreground/90'}>
               {activeNetKind === 'lan' ? 'LAN' : 'WAN'}
             </span>
             {stats.width > 0 && stats.height > 0 && (
@@ -2827,11 +2827,11 @@ export const RemoteDesktop: React.FC<Props> = ({
           stats.fps >= 15 &&
           stats.throughputKBps > 0 &&
           stats.throughputKBps <= 28 && (
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-2.5 rounded-2xl border border-indigo-400/50 bg-[#0d1528]/95 px-4 py-2.5 text-xs text-slate-200 shadow-2xl backdrop-blur">
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex flex-wrap items-center gap-2.5 rounded-2xl border border-border bg-card/95 px-4 py-2.5 text-xs text-slate-200 shadow-2xl backdrop-blur">
               <span>检测到 Linux Wayland 桌面黑屏（x11grab 无法抓取 Wayland）</span>
               <a
                 href={`/session/rdp/${encodeURIComponent(ticket.device.id)}`}
-                className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-medium transition"
+                className="px-3 py-1 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-medium transition"
               >
                 改用网页 RDP（Wayland 原生出图）
               </a>
@@ -2840,8 +2840,8 @@ export const RemoteDesktop: React.FC<Props> = ({
 
         {/* Guest Read-Only Floating Top Badge when HUD is hidden */}
         {readOnly && activeView !== 'terminal' && !effectiveHudShown && (
-          <div className="pointer-events-none absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-sky-400/50 bg-[#0b1526]/90 px-3 py-1 text-[11px] text-sky-200 shadow-xl backdrop-blur">
-            <Eye className="w-3.5 h-3.5 text-sky-400" />
+          <div className="pointer-events-none absolute top-3 left-3 z-30 inline-flex items-center gap-1.5 rounded-full border border-border bg-card/90 px-3 py-1 text-[11px] text-foreground/90 shadow-xl backdrop-blur">
+            <Eye className="w-3.5 h-3.5 text-foreground/90" />
             <span>
               访客仅观看模式
               {guestBanner ? ` · 剩余 ${guestRemainingMinutes} 分钟` : ''}
@@ -2885,7 +2885,7 @@ export const RemoteDesktop: React.FC<Props> = ({
           >
             {!isConnected && (
               <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/70 z-20 gap-3">
-                <div className="w-8 h-8 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+                <div className="w-8 h-8 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
                 <div className="text-sm text-slate-200">{statusText}</div>
               </div>
             )}
@@ -2938,12 +2938,12 @@ export const RemoteDesktop: React.FC<Props> = ({
 
             {/* Virtual KVM Touchpad & Keyboard Surface (Input-Only Mode) */}
             {inputOnly && (
-              <div className="w-full h-full flex flex-col bg-[#080d18] p-4 sm:p-6 gap-4 overflow-hidden">
+              <div className="w-full h-full flex flex-col bg-background p-4 sm:p-6 gap-4 overflow-hidden">
                 {/* KVM Telemetry Header */}
-                <div className="max-w-4xl w-full mx-auto flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-800 bg-[#0f1624]/90 px-4 py-3 text-xs">
+                <div className="max-w-4xl w-full mx-auto flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-slate-800 bg-card/90 px-4 py-3 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="inline-flex items-center gap-1.5 font-semibold text-white">
-                      <MousePointer2 className="w-4 h-4 text-sky-400" />
+                      <MousePointer2 className="w-4 h-4 text-foreground/90" />
                       {ticket.device.name}
                     </span>
                     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 text-[11px] font-medium">
@@ -2958,13 +2958,13 @@ export const RemoteDesktop: React.FC<Props> = ({
                   </div>
                   <div className="flex items-center gap-2 font-mono text-[11px] text-slate-300">
                     <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
-                      键盘 <span className="text-sky-300">{kvmKeyCount}</span>
+                      键盘 <span className="text-foreground/90">{kvmKeyCount}</span>
                     </span>
                     <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
-                      鼠标 <span className="text-violet-300">{kvmMouseCount}</span>
+                      鼠标 <span className="text-foreground/90">{kvmMouseCount}</span>
                     </span>
                     {kvmLastKey && (
-                      <span className="px-2 py-0.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-200">
+                      <span className="px-2 py-0.5 rounded bg-secondary border border-border text-foreground/90">
                         最近按键: {kvmLastKey}
                       </span>
                     )}
@@ -2990,8 +2990,8 @@ export const RemoteDesktop: React.FC<Props> = ({
                   }}
                   className={`max-w-4xl w-full mx-auto flex-1 min-h-[220px] relative rounded-2xl border-2 transition outline-none overflow-hidden flex flex-col items-center justify-center ${
                     pointerLocked
-                      ? 'border-emerald-500/70 bg-[#0b1424] shadow-[0_0_40px_rgba(16,185,129,0.12)] cursor-none'
-                      : 'border-slate-700/80 hover:border-sky-500/60 bg-[#0b1220] cursor-crosshair'
+                      ? 'border-emerald-500/70 bg-card shadow-[0_0_40px_rgba(16,185,129,0.12)] cursor-none'
+                      : 'border-slate-700/80 hover:border-border bg-card cursor-crosshair'
                   }`}
                 >
                   {/* Virtual Cursor Indicator */}
@@ -3006,7 +3006,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                       className={`w-4 h-4 rounded-full border-2 ${
                         pointerLocked
                           ? 'border-emerald-400 bg-emerald-400/30 shadow-[0_0_12px_#34d399]'
-                          : 'border-sky-400 bg-sky-400/25 shadow-[0_0_10px_#38bdf8]'
+                          : 'border-foreground/50 bg-secondary shadow-[0_0_10px_#38bdf8]'
                       }`}
                     />
                   </div>
@@ -3017,7 +3017,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                       className={`inline-flex items-center gap-2 px-3 py-1 rounded-full border text-xs font-medium ${
                         pointerLocked
                           ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
-                          : 'border-sky-500/40 bg-sky-500/10 text-sky-200'
+                          : 'border-border bg-secondary text-foreground/90'
                       }`}
                     >
                       <MousePointer2 className="w-3.5 h-3.5" />
@@ -3037,7 +3037,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                 </div>
 
                 {/* KVM Quick Control Bar */}
-                <div className="max-w-4xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-[#0f1624]/90 px-4 py-2.5 text-xs">
+                <div className="max-w-4xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-card/90 px-4 py-2.5 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -3070,8 +3070,8 @@ export const RemoteDesktop: React.FC<Props> = ({
                       onClick={enterKvmFullscreenLock}
                       className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl border font-medium transition ${
                         keyboardLocked
-                          ? 'bg-emerald-600 border-emerald-500 text-white'
-                          : 'bg-indigo-600 hover:bg-indigo-500 border-indigo-500 text-white'
+                          ? 'bg-emerald-600 border-emerald-500 text-primary-foreground'
+                          : 'bg-primary hover:bg-primary border-foreground/50 text-primary-foreground'
                       }`}
                       title="进入全屏并启用浏览器 Keyboard Lock，短按 Esc 直接传给远端而不退出"
                     >
@@ -3081,7 +3081,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                     <button
                       type="button"
                       onClick={() => toggleInputOnly(false)}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white font-medium transition"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-medium transition"
                     >
                       <Video className="w-3.5 h-3.5" />
                       恢复画面
@@ -3124,7 +3124,7 @@ export const RemoteDesktop: React.FC<Props> = ({
                       onChange={(e) => setKvmSensitivity(parseFloat(e.target.value))}
                       className="w-28 sm:w-36 accent-sky-500 cursor-pointer"
                     />
-                    <span className="font-mono text-[11px] text-sky-300 w-9 text-right">
+                    <span className="font-mono text-[11px] text-foreground/90 w-9 text-right">
                       {kvmSensitivity.toFixed(1)}x
                     </span>
                   </div>
@@ -3145,8 +3145,8 @@ export const RemoteDesktop: React.FC<Props> = ({
             {rtcClient ? (
               <Suspense
                 fallback={
-                  <div className="w-full h-full flex items-center justify-center bg-[#080c14] text-slate-400 text-xs gap-2">
-                    <div className="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+                  <div className="w-full h-full flex items-center justify-center bg-background text-slate-400 text-xs gap-2">
+                    <div className="w-4 h-4 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
                     <span>正在加载终端...</span>
                   </div>
                 }
@@ -3163,8 +3163,8 @@ export const RemoteDesktop: React.FC<Props> = ({
                 />
               </Suspense>
             ) : (
-              <div className="w-full h-full flex items-center justify-center bg-[#080c14] text-slate-400 text-xs gap-2">
-                <div className="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+              <div className="w-full h-full flex items-center justify-center bg-background text-slate-400 text-xs gap-2">
+                <div className="w-4 h-4 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
                 <span>正在初始化连接...</span>
               </div>
             )}
@@ -3174,7 +3174,7 @@ export const RemoteDesktop: React.FC<Props> = ({
 
       {/* Mobile Touch Control Bar (Touchpad/Direct switch + Left/Right/DoubleClick + Keyboard + Shortcuts) */}
       {!readOnly && activeView !== 'terminal' && showMobileBar && (
-        <div className="border-t border-slate-800 bg-[#0d1424] px-2.5 py-2 space-y-2 shrink-0">
+        <div className="border-t border-slate-800 bg-card px-2.5 py-2 space-y-2 shrink-0">
           {showMobileKb && (
             <form onSubmit={sendMobileText} className="flex items-center gap-2">
               <input
@@ -3182,11 +3182,11 @@ export const RemoteDesktop: React.FC<Props> = ({
                 value={mobileKbText}
                 onChange={(e) => setMobileKbText(e.target.value)}
                 placeholder="输入英文或中文，点发送直接输入到远端..."
-                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-sky-500 focus:outline-none"
+                className="flex-1 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white focus:border-foreground/40 focus:outline-none"
               />
               <button
                 type="submit"
-                className="px-3 py-1.5 rounded-lg bg-sky-600 text-white text-xs font-medium shrink-0"
+                className="px-3 py-1.5 rounded-lg bg-primary text-primary-foreground text-xs font-medium shrink-0"
               >
                 发送
               </button>
@@ -3204,8 +3204,8 @@ export const RemoteDesktop: React.FC<Props> = ({
               onClick={() => setTouchMode((m) => (m === 'touchpad' ? 'direct' : 'touchpad'))}
               className={`px-2.5 py-1.5 rounded-lg font-medium shrink-0 border ${
                 touchMode === 'touchpad'
-                  ? 'bg-sky-600 border-sky-500 text-white'
-                  : 'bg-emerald-600 border-emerald-500 text-white'
+                  ? 'bg-primary border-foreground/50 text-primary-foreground'
+                  : 'bg-emerald-600 border-emerald-500 text-primary-foreground'
               }`}
             >
               {touchMode === 'touchpad' ? '🖱️ 触控板' : '👆 直点'}
@@ -3246,7 +3246,7 @@ export const RemoteDesktop: React.FC<Props> = ({
             </button>
             <button
               onClick={() => setShowMobileKb((v) => !v)}
-              className="px-2.5 py-1.5 rounded-lg bg-violet-600/90 text-white shrink-0"
+              className="px-2.5 py-1.5 rounded-lg bg-secondary text-white shrink-0"
             >
               ⌨️ 键盘
             </button>

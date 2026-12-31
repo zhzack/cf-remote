@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { Dialog, DialogContent } from '@b1uegrey/ui';
 import { X, Copy, Check, RefreshCw, Terminal, Monitor, Cpu, Rocket, Activity, Download } from 'lucide-react';
 import { fetchApi } from '../api';
 import { DeviceItem, PairCodeResponse } from '../types';
@@ -219,8 +220,11 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl border border-slate-700/80 bg-[#0f1624] shadow-2xl overflow-hidden">
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent
+        hideCloseButton
+        className="w-full max-w-2xl max-h-[90vh] flex flex-col p-0 gap-0 rounded-2xl border border-border bg-card shadow-2xl overflow-hidden"
+      >
         {/* Header */}
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800 shrink-0">
           <div>
@@ -243,7 +247,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
             onClick={() => setModeTab('oneliner')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium border-b-2 transition ${
               modeTab === 'oneliner'
-                ? 'border-sky-500 text-sky-300'
+                ? 'border-foreground/50 text-foreground/90'
                 : 'border-transparent text-slate-400 hover:text-slate-200'
             }`}
           >
@@ -273,7 +277,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
                     value={groupName}
                     onChange={(e) => setGroupName(e.target.value)}
                     placeholder="默认分组"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-1.5 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-900/90 px-3 py-1.5 text-xs text-slate-100 focus:border-foreground/40 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -333,10 +337,10 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
 
               {pairData && (
                 <>
-                  <div className="flex items-center justify-between rounded-xl border border-sky-500/30 bg-sky-500/10 px-4 py-3">
+                  <div className="flex items-center justify-between rounded-xl border border-border bg-secondary px-4 py-3">
                     <div>
-                      <div className="text-[11px] text-sky-300/80">一次性配对码（15 分钟有效）</div>
-                      <div className="font-mono text-2xl font-bold tracking-[0.25em] text-sky-300 mt-0.5">
+                      <div className="text-[11px] text-foreground/90/80">一次性配对码（15 分钟有效）</div>
+                      <div className="font-mono text-2xl font-bold tracking-[0.25em] text-foreground/90 mt-0.5">
                         {pairData.code}
                       </div>
                     </div>
@@ -361,7 +365,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
                             key={t.id}
                             onClick={() => setOsTab(t.id)}
                             className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                              osTab === t.id ? 'bg-sky-600 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                              osTab === t.id ? 'bg-primary text-primary-foreground' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                             }`}
                           >
                             <Icon className="w-3.5 h-3.5" />
@@ -371,7 +375,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
                       })}
                     </div>
 
-                    <div className="relative rounded-xl border border-slate-700/80 bg-[#070b13] p-3.5 pr-12 font-mono text-xs text-emerald-300 break-all leading-relaxed">
+                    <div className="relative rounded-xl border border-slate-700/80 bg-background p-3.5 pr-12 font-mono text-xs text-emerald-300 break-all leading-relaxed">
                       {activeCmd}
                       <button
                         onClick={() => copyText('main', activeCmd)}
@@ -422,7 +426,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
                         <a
                           key={b.file}
                           href={`/dl/${b.file}`}
-                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 transition"
+                          className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-foreground/90 transition"
                         >
                           {b.label}
                         </a>
@@ -573,7 +577,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
               {deployLogs.length > 0 && (
                 <div
                   ref={logBoxRef}
-                  className={`rounded-xl border p-3 font-mono text-[11px] leading-relaxed max-h-48 overflow-y-auto space-y-0.5 bg-[#070b13] ${
+                  className={`rounded-xl border p-3 font-mono text-[11px] leading-relaxed max-h-48 overflow-y-auto space-y-0.5 bg-background ${
                     deployStatus === 'ok'
                       ? 'border-emerald-500/40 text-emerald-300'
                       : deployStatus === 'fail'
@@ -600,7 +604,7 @@ export const PairDeviceModal: React.FC<Props> = ({ open, devices, onClose, onDep
             关闭
           </button>
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 };

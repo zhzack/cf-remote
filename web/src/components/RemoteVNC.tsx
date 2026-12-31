@@ -420,9 +420,9 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       case 'p2p':
         return { text: 'P2P 直连', icon: Wifi, cls: 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300' };
       case 'turn':
-        return { text: '国内 TURN', icon: Wifi, cls: 'border-sky-500/35 bg-sky-500/15 text-sky-300' };
+        return { text: '国内 TURN', icon: Wifi, cls: 'border-border bg-secondary text-foreground/90' };
       case 'wss':
-        return { text: '云端 WSS', icon: Wifi, cls: 'border-violet-500/35 bg-violet-500/15 text-violet-300' };
+        return { text: '云端 WSS', icon: Wifi, cls: 'border-border bg-secondary text-foreground/90' };
       default:
         return { text: '探测通道...', icon: Wifi, cls: 'border-amber-500/35 bg-amber-500/15 text-amber-300' };
     }
@@ -432,21 +432,21 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   const effectiveHudShown = hudVisible || showSettings || showClipboard || status !== 'connected';
 
   return (
-    <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-[#060910] select-none overflow-hidden">
+    <div ref={rootRef} className="fixed inset-0 z-40 flex flex-col bg-background select-none overflow-hidden">
       {!effectiveHudShown && (
         <button
           onClick={() => setHudVisible(true)}
           title="点击或按 Ctrl + Alt + H 唤出顶部控制栏"
           className="fixed top-0 left-1/2 -translate-x-1/2 z-40 group px-4 py-1 rounded-b-xl bg-slate-900/55 hover:bg-slate-900/95 border-x border-b border-slate-700/50 text-[10px] text-slate-300/75 hover:text-white backdrop-blur transition-all flex items-center gap-1.5"
         >
-          <span className="w-6 h-1 rounded-full bg-slate-400/70 group-hover:bg-violet-400 transition" />
+          <span className="w-6 h-1 rounded-full bg-slate-400/70 group-hover:bg-primary/90 transition" />
           <span className="hidden group-hover:inline">Ctrl+Alt+H 呼出控制栏</span>
         </button>
       )}
 
       {/* Floating Top HUD */}
       {effectiveHudShown && (
-        <div className="absolute top-0 inset-x-0 z-40 flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-[#0d1424]/92 backdrop-blur-md shadow-2xl text-xs overflow-x-auto">
+        <div className="absolute top-0 inset-x-0 z-40 flex items-center justify-between gap-2 px-3 py-2 border-b border-slate-800 bg-card/92 backdrop-blur-md shadow-2xl text-xs overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={onExit}
@@ -457,7 +457,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
           </button>
 
           <div className="inline-flex items-center gap-1.5 font-semibold text-white">
-            <Monitor className="w-3.5 h-3.5 text-violet-400" />
+            <Monitor className="w-3.5 h-3.5 text-foreground/90" />
             <span className="max-w-[160px] truncate">{desktopName}</span>
           </div>
 
@@ -525,7 +525,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                 key={m.id}
                 onClick={() => applyDisplayFit(m.id)}
                 className={`px-2 py-1 rounded-md transition ${
-                  displayFit === m.id ? 'bg-violet-600 text-white' : 'text-slate-400 hover:text-white'
+                  displayFit === m.id ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-primary-foreground'
                 }`}
               >
                 {m.label}
@@ -540,7 +540,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             }}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 transition"
           >
-            <Sliders className="w-3.5 h-3.5 text-sky-400" />
+            <Sliders className="w-3.5 h-3.5 text-foreground/90" />
             <span>画质/端口</span>
           </button>
 
@@ -588,7 +588,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
 
       {/* Quality, Transport & Port Popover */}
       {showSettings && (
-        <div className="absolute right-3 top-12 z-50 w-80 rounded-xl border border-slate-700 bg-[#111929] p-4 shadow-2xl space-y-3.5 text-xs max-h-[82vh] overflow-y-auto">
+        <div className="absolute right-3 top-12 z-50 w-80 rounded-xl border border-slate-700 bg-secondary p-4 shadow-2xl space-y-3.5 text-xs max-h-[82vh] overflow-y-auto">
           <div className="flex items-center justify-between font-medium text-white">
             <span>原生 VNC 传输、画质与操控</span>
             <button onClick={() => setShowSettings(false)}>
@@ -611,7 +611,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                   onClick={() => setTransportMode(m.id)}
                   className={`py-1.5 rounded-lg border text-[11px] ${
                     transportMode === m.id
-                      ? 'bg-violet-600 border-violet-500 text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground'
                       : 'bg-slate-800 border-slate-700 text-slate-300'
                   }`}
                 >
@@ -635,7 +635,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                   onClick={() => applyQuality(p.q, p.c)}
                   className={`py-1.5 rounded-lg border ${
                     qualityLevel === p.q && compressionLevel === p.c
-                      ? 'bg-sky-600 border-sky-500 text-white'
+                      ? 'bg-primary border-foreground/50 text-primary-foreground'
                       : 'bg-slate-800 border-slate-700 text-slate-300'
                   }`}
                 >
@@ -649,7 +649,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             <div>
               <div className="flex justify-between text-[11px] text-slate-400 mb-0.5">
                 <span>JPEG 画质等级</span>
-                <span className="font-mono text-sky-300">{qualityLevel} / 9</span>
+                <span className="font-mono text-foreground/90">{qualityLevel} / 9</span>
               </div>
               <input
                 type="range"
@@ -764,7 +764,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                   if (portInput !== ticket.port) onChangePort(portInput);
                   else setReconnectSeq((n) => n + 1);
                 }}
-                className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium"
+                className="px-3 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-medium"
               >
                 重连
               </button>
@@ -790,7 +790,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
 
       {/* Clipboard Popover */}
       {showClipboard && (
-        <div className="absolute right-3 top-12 z-50 w-72 rounded-xl border border-slate-700 bg-[#111929] p-3 shadow-2xl space-y-2 text-xs">
+        <div className="absolute right-3 top-12 z-50 w-72 rounded-xl border border-slate-700 bg-secondary p-3 shadow-2xl space-y-2 text-xs">
           <div className="flex items-center justify-between font-medium text-slate-200">
             <span>发送文本到远端剪贴板</span>
             <button onClick={() => setShowClipboard(false)}>
@@ -811,7 +811,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                 setShowClipboard(false);
               }
             }}
-            className="w-full inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-medium"
+            className="w-full inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-medium"
           >
             <Send className="w-3.5 h-3.5" />
             发送
@@ -834,13 +834,13 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
         {status !== 'connected' && !needCreds && (
           <div className="absolute inset-0 z-20 flex flex-col items-center justify-center bg-black/80 gap-3 p-4 text-center">
             {status === 'connecting' && (
-              <div className="w-8 h-8 rounded-full border-2 border-violet-500 border-t-transparent animate-spin" />
+              <div className="w-8 h-8 rounded-full border-2 border-foreground/50 border-t-transparent animate-spin" />
             )}
             <div className="text-sm text-slate-200 max-w-md">{statusMsg}</div>
             {status !== 'connecting' && (
               <button
                 onClick={() => onChangePort(ticket.port)}
-                className="px-4 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium"
+                className="px-4 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium"
               >
                 重新连接
               </button>
@@ -852,10 +852,10 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
           <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4">
             <form
               onSubmit={submitCredentials}
-              className="w-full max-w-sm rounded-2xl border border-slate-700 bg-[#0f1624] p-5 shadow-2xl space-y-3.5"
+              className="w-full max-w-sm rounded-2xl border border-slate-700 bg-card p-5 shadow-2xl space-y-3.5"
             >
               <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-violet-500/15 border border-violet-500/30 text-violet-400 flex items-center justify-center">
+                <div className="w-9 h-9 rounded-xl bg-secondary border border-border text-foreground/90 flex items-center justify-center">
                   <KeyRound className="w-4 h-4" />
                 </div>
                 <div>
@@ -882,7 +882,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder="如 macOS 用户名"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-foreground/40 focus:outline-none"
                   />
                 </div>
               )}
@@ -896,7 +896,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="输入系统/VNC 密码"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white focus:border-foreground/40 focus:outline-none"
                 />
               </div>
 
@@ -911,7 +911,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
 
               <button
                 type="submit"
-                className="w-full py-2.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-medium transition"
+                className="w-full py-2.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition"
               >
                 连接系统原生桌面
               </button>
@@ -936,7 +936,7 @@ export const RemoteVNC: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             <RouteIcon className="w-3 h-3 text-emerald-400" />
             <span className="text-emerald-300">{routeBadge.text}</span>
             {vncStats.rttMs > 0 && <span>· {vncStats.rttMs}ms</span>}
-            <span className="text-sky-300">· {vncStats.fps}fps</span>
+            <span className="text-foreground/90">· {vncStats.fps}fps</span>
             {vncStats.rxMbps > 0 && <span className="text-amber-300">· {vncStats.rxMbps.toFixed(1)}Mbps</span>}
             <span className="text-slate-500">(VNC)</span>
           </button>

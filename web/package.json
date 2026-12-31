@@ -11,6 +11,9 @@
     "deploy": "vite build && wrangler deploy"
   },
   "dependencies": {
+    "@b1uegrey/cf-auth": "workspace:*",
+    "@b1uegrey/cf-client": "workspace:*",
+    "@b1uegrey/ui": "workspace:*",
     "@novnc/novnc": "^1.7.0",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/xterm": "^5.5.0",

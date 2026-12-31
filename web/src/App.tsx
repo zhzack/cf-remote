@@ -25,6 +25,20 @@ import {
 } from 'lucide-react';
 import { fetchApi } from './api';
 import {
+  AppShell,
+  AppSwitcher,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  PageHeader,
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+  toast as uiToast,
+  type NavItem,
+} from '@b1uegrey/ui';
+import {
   AuditLogItem,
   ConnectTicketResponse,
   DeviceItem,
@@ -77,15 +91,15 @@ const ShareModal = React.lazy(() =>
 );
 
 const FullscreenFallback = (
-  <div className="fixed inset-0 z-40 flex items-center justify-center bg-[#060910] text-slate-300 gap-3 text-sm">
-    <div className="w-6 h-6 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+  <div className="fixed inset-0 z-40 flex items-center justify-center bg-background text-muted-foreground gap-3 text-sm">
+    <div className="w-5 h-5 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
     <span>正在加载远程会话模块...</span>
   </div>
 );
 
 const PanelFallback = (
-  <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-12 flex items-center justify-center gap-3 text-xs text-slate-400">
-    <div className="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+  <div className="rounded-xl border border-border bg-card p-12 flex items-center justify-center gap-3 text-xs text-muted-foreground">
+    <div className="w-4 h-4 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
     <span>正在加载面板...</span>
   </div>
 );
@@ -229,14 +243,11 @@ export default function App() {
   const [copiedSshCfg, setCopiedSshCfg] = useState(false);
 
   const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
+    if (msg.includes('失败') || msg.includes('错误')) {
+      uiToast.error(msg);
+    } else {
+      uiToast(msg);
     }
-    toastTimerRef.current = window.setTimeout(() => {
-      setToast('');
-      toastTimerRef.current = null;
-    }, 3200);
   }, []);
 
   useEffect(() => {
@@ -698,11 +709,11 @@ export default function App() {
     const isExpired = Boolean(publicShareInfo && publicShareInfo.expires_at <= Date.now());
 
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#090d16] p-4 text-slate-100">
-        <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0f1624] p-6 shadow-2xl space-y-5">
+      <div className="min-h-screen flex items-center justify-center bg-background p-4 text-slate-100">
+        <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-card p-6 shadow-2xl space-y-5">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center">
+              <div className="w-10 h-10 rounded-xl bg-secondary border border-border text-foreground/90 flex items-center justify-center">
                 <Monitor className="w-5 h-5" />
               </div>
               <div>
@@ -722,7 +733,7 @@ export default function App() {
 
           {publicShareLoading ? (
             <div className="py-10 flex flex-col items-center gap-3 text-xs text-slate-400">
-              <div className="w-6 h-6 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+              <div className="w-6 h-6 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
               <span>正在校验访客邀请链接...</span>
             </div>
           ) : publicShareError && !publicShareInfo ? (
@@ -760,7 +771,7 @@ export default function App() {
                       允许键鼠控制
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-sky-500/40 bg-sky-500/15 text-sky-300 text-[11px]">
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full border border-border bg-secondary text-foreground/90 text-[11px]">
                       <Eye className="w-3 h-3" />
                       仅观看 (只读模式)
                     </span>
@@ -781,7 +792,7 @@ export default function App() {
               <button
                 onClick={handleGuestConnect}
                 disabled={guestConnecting || !publicShareInfo.online || isExpired}
-                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-sm font-semibold shadow-lg shadow-sky-900/30 transition"
+                className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-sm font-semibold shadow-lg shadow-sm transition"
               >
                 {guestConnecting ? (
                   <>
@@ -808,9 +819,9 @@ export default function App() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#090d16] text-slate-400 gap-3">
-        <div className="w-5 h-5 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
-        <span className="text-sm">正在验证身份...</span>
+      <div className="min-h-screen flex items-center justify-center bg-background text-muted-foreground gap-3">
+        <div className="w-4 h-4 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
+        <span className="text-xs">正在验证身份...</span>
       </div>
     );
   }
@@ -818,34 +829,43 @@ export default function App() {
   if (!user) {
     const loginRedirect = `${ssoUrl}?redirect=${encodeURIComponent(window.location.href)}`;
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#090d16] p-4">
-        <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0f1624] p-7 text-center shadow-2xl space-y-5">
-          <div className="w-12 h-12 rounded-2xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center mx-auto">
-            <Monitor className="w-6 h-6" />
-          </div>
-          <div>
-            <h1 className="text-xl font-bold text-white">CF-Remote</h1>
-            <p className="text-xs text-slate-400 mt-1.5">
-              跨平台远程桌面 · 专属域名 SSH · 内网服务映射 · 局域网自动直连
-            </p>
+      <div className="relative min-h-screen flex flex-col items-center justify-center bg-background bg-grid-subtle p-4">
+        <div className="pointer-events-none fixed inset-0 bg-[radial-gradient(circle_at_center,transparent_0%,hsl(var(--background))_72%)]" />
+        <div className="relative z-10 w-full max-w-[380px] space-y-6">
+          <div className="flex flex-col items-center text-center space-y-2.5">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary text-primary-foreground shadow-sm">
+              <Monitor className="h-5 w-5" />
+            </div>
+            <div className="space-y-1">
+              <h1 className="text-xl font-semibold tracking-[-0.025em] text-foreground">
+                CF-Remote
+              </h1>
+              <p className="text-xs text-muted-foreground">
+                跨平台 WebRTC 远程桌面 · 专属 SSH · 内网服务映射
+              </p>
+            </div>
           </div>
 
-          <a
-            href={loginRedirect}
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-medium transition"
-          >
-            前往统一认证中心登录
-            <ArrowUpRight className="w-4 h-4" />
-          </a>
+          <Card className="border-border bg-card/95 backdrop-blur-md shadow-2xl">
+            <CardContent className="p-6 space-y-3">
+              <Button asChild className="w-full h-9">
+                <a href={loginRedirect}>
+                  前往统一认证中心登录
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                </a>
+              </Button>
 
-          {isLocalDev && (
-            <button
-              onClick={handleLocalLogin}
-              className="w-full py-2.5 px-4 rounded-xl border border-slate-700 bg-slate-800/80 hover:bg-slate-700 text-slate-200 text-sm transition"
-            >
-              本地开发一键登录 (admin)
-            </button>
-          )}
+              {isLocalDev && (
+                <Button variant="outline" onClick={handleLocalLogin} className="w-full h-9">
+                  本地开发一键登录 (admin)
+                </Button>
+              )}
+            </CardContent>
+          </Card>
+
+          <p className="text-center text-[11px] font-mono text-muted-foreground/80">
+            remote.b1uegrey.xyz · Edge Remote Gateway
+          </p>
         </div>
       </div>
     );
@@ -913,21 +933,21 @@ export default function App() {
         : '远程桌面';
 
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-[#060910] text-slate-200 p-4 gap-4">
+      <div className="min-h-screen flex flex-col items-center justify-center bg-background text-slate-200 p-4 gap-4">
         {!sessionError ? (
           <>
-            <div className="w-9 h-9 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+            <div className="w-9 h-9 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
             <div className="text-sm font-medium">正在直接建立 {modeTitle} 安全通道...</div>
             <div className="text-xs text-slate-500 font-mono">{sessionRoute.deviceId}</div>
           </>
         ) : (
-          <div className="max-w-sm w-full rounded-2xl border border-rose-500/40 bg-[#0f1624] p-6 text-center space-y-4">
+          <div className="max-w-sm w-full rounded-2xl border border-rose-500/40 bg-card p-6 text-center space-y-4">
             <div className="text-sm font-semibold text-rose-300">连接失败</div>
             <div className="text-xs text-slate-300">{sessionError}</div>
             <div className="flex items-center justify-center gap-2 pt-1">
               <button
                 onClick={() => startSessionRoute(sessionRoute)}
-                className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium transition"
+                className="px-4 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition"
               >
                 重试连接
               </button>
@@ -952,11 +972,11 @@ export default function App() {
   if (dedicatedSlug && !activeTicket && !activeVNCTicket && !activeWebRDPTicket) {
     const sshCfgSnippet = `Host r-*.b1uegrey.xyz\n  ProxyCommand remote-agent ssh-proxy %h %p`;
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#090d16] p-4">
-        <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-[#0f1624] p-6 shadow-2xl space-y-5">
+      <div className="min-h-screen flex items-center justify-center bg-background p-4">
+        <div className="w-full max-w-lg rounded-2xl border border-slate-800 bg-card p-6 shadow-2xl space-y-5">
           <div className="flex items-center justify-between">
             <div>
-              <div className="text-xs font-mono text-sky-400">r-{dedicatedSlug}.b1uegrey.xyz</div>
+              <div className="text-xs font-mono text-foreground/90">r-{dedicatedSlug}.b1uegrey.xyz</div>
               <h2 className="text-lg font-bold text-white mt-0.5">
                 {dedicatedDevice ? dedicatedDevice.name : '正在加载设备...'}
               </h2>
@@ -979,7 +999,7 @@ export default function App() {
                   <button
                     disabled={!dedicatedDevice.online}
                     onClick={() => handleConnectWebRDP(dedicatedDevice, 3389)}
-                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-xs font-semibold transition"
                   >
                     <Monitor className="w-4 h-4" />
                     网页 RDP
@@ -989,7 +1009,7 @@ export default function App() {
                   <button
                     disabled={!dedicatedDevice.online}
                     onClick={() => handleConnectVNC(dedicatedDevice, 5900)}
-                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-xs font-semibold transition"
                   >
                     <Monitor className="w-4 h-4" />
                     网页原生 VNC
@@ -1015,7 +1035,7 @@ export default function App() {
                   <button
                     disabled={!dedicatedDevice.online}
                     onClick={() => handleConnect(dedicatedDevice, 'full')}
-                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                    className="inline-flex items-center justify-center gap-1.5 py-3 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-xs font-semibold transition"
                   >
                     <Monitor className="w-4 h-4" />
                     WebRTC 桌面
@@ -1040,14 +1060,14 @@ export default function App() {
                 </div>
                 <pre className="text-[11px] font-mono text-emerald-300 whitespace-pre-wrap">{sshCfgSnippet}</pre>
                 <div className="text-[11px] font-mono text-slate-400">
-                  配置一次后，任意终端直接运行：<code className="text-sky-300">ssh root@r-{dedicatedSlug}.b1uegrey.xyz</code>
+                  配置一次后，任意终端直接运行：<code className="text-foreground/90">ssh root@r-{dedicatedSlug}.b1uegrey.xyz</code>
                 </div>
               </div>
             </>
           )}
 
           <div className="text-center">
-            <a href="https://remote.b1uegrey.xyz" className="text-xs text-slate-400 hover:text-sky-300 transition">
+            <a href="https://remote.b1uegrey.xyz" className="text-xs text-slate-400 hover:text-foreground/90 transition">
               前往完整控制台 → remote.b1uegrey.xyz
             </a>
           </div>
@@ -1056,69 +1076,100 @@ export default function App() {
     );
   }
 
-  return (
-    <div className="min-h-screen flex flex-col bg-[#090d16] text-slate-100">
-      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-[#0b111e]/90 backdrop-blur">
-        <div className="max-w-7xl mx-auto px-4 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-400 flex items-center justify-center">
-              <Monitor className="w-4 h-4" />
-            </div>
-            <div>
-              <div className="text-sm font-semibold text-white leading-tight">CF-Remote</div>
-              <div className="text-[11px] text-slate-400 hidden sm:block">
-                局域网直连 · WebRTC P2P · 专属 SSH · 子服务映射
-              </div>
-            </div>
+  const onlineCount = devices.filter((d) => d.online).length;
+  const navItems: NavItem[] = [
+    {
+      id: 'devices',
+      label: '设备管理',
+      icon: Laptop,
+      badge: devices.length > 0 ? `${onlineCount}/${devices.length}` : undefined,
+      group: '设备与监控',
+    },
+    { id: 'wall', label: '监控墙', icon: LayoutGrid, group: '设备与监控' },
+    { id: 'forwards', label: '端口穿透 (FRP)', icon: Network, group: '网络与通道' },
+    { id: 'services', label: '子服务域名', icon: Globe, group: '网络与通道' },
+    { id: 'sync', label: '文件同步', icon: FolderSync, group: '网络与通道' },
+    { id: 'ops', label: '运维中心', icon: Wrench, group: '运维与治理' },
+    { id: 'relays', label: '中继与设置', icon: Server, group: '运维与治理' },
+    { id: 'agent', label: 'AI Agent', icon: Bot, group: '运维与治理' },
+    { id: 'audit', label: '连接审计', icon: History, group: '运维与治理' },
+  ];
+
+  const brand = (
+    <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary text-primary-foreground">
+        <Monitor className="h-4 w-4" />
+      </div>
+      <div className="min-w-0">
+        <div className="text-[13px] font-semibold tracking-[-0.015em] text-foreground truncate">
+          CF-Remote
+        </div>
+        <div className="text-[10px] font-mono text-muted-foreground truncate">
+          remote.b1uegrey.xyz
+        </div>
+      </div>
+    </div>
+  );
+
+  const sidebarFooter = (
+    <div className="flex items-center justify-between gap-2 rounded-lg border border-border bg-background/70 px-2.5 py-2">
+      <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-secondary text-xs font-semibold text-foreground border border-border">
+          {(user.nickname || user.username || 'U')[0].toUpperCase()}
+        </div>
+        <div className="min-w-0">
+          <div className="text-xs font-medium text-foreground truncate">
+            {user.nickname || user.username}
           </div>
-
-          <nav className="flex items-center gap-1 overflow-x-auto">
-            {(
-              [
-                { id: 'devices', label: '设备管理', icon: Laptop },
-                { id: 'wall', label: '监控墙', icon: LayoutGrid },
-                { id: 'sync', label: '文件同步', icon: FolderSync },
-                { id: 'ops', label: '运维中心', icon: Wrench },
-                { id: 'forwards', label: '端口穿透 (FRP)', icon: Network },
-                { id: 'services', label: '子服务域名', icon: Globe },
-                { id: 'relays', label: '中继与设置', icon: Server },
-                { id: 'agent', label: 'AI Agent', icon: Bot },
-                { id: 'audit', label: '连接审计', icon: History },
-              ] as const
-            ).map((item) => {
-              const Icon = item.icon;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => setTab(item.id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium shrink-0 transition ${
-                    tab === item.id ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {item.label}
-                </button>
-              );
-            })}
-          </nav>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="hidden md:flex items-center gap-1.5 text-xs text-slate-300">
-              <Shield className="w-3.5 h-3.5 text-sky-400" />
-              <span>{user.nickname || user.username}</span>
-            </div>
-            <button
-              onClick={handleLogout}
-              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 transition"
-              title="退出登录"
-            >
-              <LogOut className="w-4 h-4" />
-            </button>
+          <div className="text-[10px] font-mono text-muted-foreground truncate flex items-center gap-1">
+            <Shield className="h-2.5 w-2.5 text-emerald-500 shrink-0" />
+            <span>@{user.username}</span>
           </div>
         </div>
-      </header>
+      </div>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6">
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={handleLogout}
+            className="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive hover:bg-destructive/10"
+            aria-label="退出登录"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+          </Button>
+        </TooltipTrigger>
+        <TooltipContent side="right">退出登录</TooltipContent>
+      </Tooltip>
+    </div>
+  );
+
+  return (
+    <>
+      <AppShell
+        brand={brand}
+        navItems={navItems}
+        activeNav={tab}
+        onSelectNav={(id) => setTab(id as typeof tab)}
+        sidebarHeaderExtra={<AppSwitcher currentApp="remote" darkSurface compact align="start" side="right" />}
+        sidebarFooter={sidebarFooter}
+        maxWidthClass="max-w-7xl"
+        topBarRight={
+          <>
+            <AppSwitcher currentApp="remote" darkSurface compact />
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleLogout}
+              className="h-8 w-8 text-muted-foreground hover:text-destructive"
+              aria-label="退出登录"
+            >
+              <LogOut className="h-4 w-4" />
+            </Button>
+          </>
+        }
+      >
         {tab === 'devices' && (
           <DeviceList
             devices={devices}
@@ -1204,49 +1255,54 @@ export default function App() {
         )}
 
         {tab === 'audit' && (
-          <div className="rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-800 text-sm font-medium text-slate-200">
-              最近 30 条远程连接记录
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
-                  <tr>
-                    <th className="px-4 py-2.5">时间</th>
-                    <th className="px-4 py-2.5">目标设备</th>
-                    <th className="px-4 py-2.5">模式</th>
-                    <th className="px-4 py-2.5">来源 IP</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {auditLogs.length === 0 ? (
+          <div>
+            <PageHeader
+              title="连接审计"
+              description="最近 30 条远程桌面、终端、VNC/RDP 与 AI Agent 调度连接记录。"
+            />
+            <Card className="overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-muted/40 text-muted-foreground border-b border-border text-[11px]">
                     <tr>
-                      <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
-                        暂无连接记录
-                      </td>
+                      <th className="px-4 py-2.5 font-medium">时间</th>
+                      <th className="px-4 py-2.5 font-medium">目标设备</th>
+                      <th className="px-4 py-2.5 font-medium">模式</th>
+                      <th className="px-4 py-2.5 font-medium">来源 IP</th>
                     </tr>
-                  ) : (
-                    auditLogs.map((l) => (
-                      <tr key={l.id} className="hover:bg-slate-800/30">
-                        <td className="px-4 py-2.5 font-mono text-slate-400">
-                          {new Date(l.created_at).toLocaleString()}
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {auditLogs.length === 0 ? (
+                      <tr>
+                        <td colSpan={4} className="px-4 py-10 text-center text-muted-foreground">
+                          暂无连接记录
                         </td>
-                        <td className="px-4 py-2.5 text-slate-200">{l.device_name || l.device_id}</td>
-                        <td className="px-4 py-2.5">
-                          <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
-                            {auditModeLabel(l.mode)}
-                          </span>
-                        </td>
-                        <td className="px-4 py-2.5 font-mono text-slate-400">{l.client_ip || '-'}</td>
                       </tr>
-                    ))
-                  )}
-                </tbody>
-              </table>
-            </div>
+                    ) : (
+                      auditLogs.map((l) => (
+                        <tr key={l.id} className="hover:bg-accent/40 transition-colors">
+                          <td className="px-4 py-3 font-mono text-muted-foreground">
+                            {new Date(l.created_at).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 text-foreground font-medium">
+                            {l.device_name || l.device_id}
+                          </td>
+                          <td className="px-4 py-3">
+                            <Badge variant="secondary">{auditModeLabel(l.mode)}</Badge>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-muted-foreground">
+                            {l.client_ip || '-'}
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
           </div>
         )}
-      </main>
+      </AppShell>
 
       {pairOpen && (
         <Suspense fallback={null}>
@@ -1331,12 +1387,6 @@ export default function App() {
           />
         </Suspense>
       )}
-
-      {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-slate-700 bg-slate-900/95 px-4 py-2.5 text-xs text-slate-100 shadow-2xl">
-          {toast}
-        </div>
-      )}
-    </div>
+    </>
   );
 }

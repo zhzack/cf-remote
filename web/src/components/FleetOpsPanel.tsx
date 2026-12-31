@@ -434,7 +434,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-white flex items-center gap-2">
-            <Wrench className="w-4 h-4 text-sky-400" />
+            <Wrench className="w-4 h-4 text-foreground/90" />
             运维与协作中心
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
@@ -457,7 +457,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                 key={t.id}
                 onClick={() => setSubTab(t.id)}
                 className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                  subTab === t.id ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
+                  subTab === t.id ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -473,19 +473,19 @@ export const FleetOpsPanel: React.FC<Props> = ({
         <div className="space-y-5">
           <form
             onSubmit={handleRunTask}
-            className="rounded-2xl border border-slate-800 bg-[#0f1624] p-4 sm:p-5 space-y-4 text-xs"
+            className="rounded-2xl border border-slate-800 bg-card p-4 sm:p-5 space-y-4 text-xs"
           >
             {/* Device selector */}
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-slate-200">
-                  目标在线设备（已选 <strong className="text-sky-400">{taskDeviceIds.size}</strong> / {onlineDevices.length}）
+                  目标在线设备（已选 <strong className="text-foreground/90">{taskDeviceIds.size}</strong> / {onlineDevices.length}）
                 </span>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
                     onClick={() => setTaskDeviceIds(new Set(onlineDevices.map((d) => d.id)))}
-                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px]"
+                    className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-foreground/90 text-[11px]"
                   >
                     全选在线
                   </button>
@@ -536,7 +536,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                         }}
                         className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs transition ${
                           checked
-                            ? 'border-sky-500 bg-sky-500/15 text-sky-200'
+                            ? 'border-foreground/50 bg-secondary text-foreground/90'
                             : 'border-slate-700/80 bg-slate-900/70 text-slate-400 hover:text-slate-200'
                         }`}
                       >
@@ -561,7 +561,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                     setTaskName(p.label);
                     setTaskCmd(p.cmd);
                   }}
-                  className="px-2.5 py-1 rounded-full border border-slate-700 bg-slate-800/80 hover:border-sky-500/50 hover:text-sky-300 text-slate-300 text-[11px] transition"
+                  className="px-2.5 py-1 rounded-full border border-slate-700 bg-slate-800/80 hover:border-border hover:text-foreground/90 text-slate-300 text-[11px] transition"
                 >
                   {p.label}
                 </button>
@@ -574,12 +574,12 @@ export const FleetOpsPanel: React.FC<Props> = ({
                 value={taskName}
                 onChange={(e) => setTaskName(e.target.value)}
                 placeholder="任务名称（可选）"
-                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
               />
               <select
                 value={taskShell}
                 onChange={(e) => setTaskShell(e.target.value)}
-                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-foreground/40 focus:outline-none"
               >
                 <option value="">默认 Shell (自动)</option>
                 <option value="bash">bash</option>
@@ -591,7 +591,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                 value={taskCwd}
                 onChange={(e) => setTaskCwd(e.target.value)}
                 placeholder="工作目录 cwd（可选）"
-                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                className="rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-slate-100 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
               />
               <div className="flex items-center gap-2 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2">
                 <span className="text-slate-400 shrink-0">超时(s)</span>
@@ -612,12 +612,12 @@ export const FleetOpsPanel: React.FC<Props> = ({
                 value={taskCmd}
                 onChange={(e) => setTaskCmd(e.target.value)}
                 placeholder="输入要在选中设备上同时执行的 Shell 命令..."
-                className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-emerald-300 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                className="flex-1 rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-emerald-300 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
               />
               <button
                 type="submit"
                 disabled={runningTask || taskDeviceIds.size === 0}
-                className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white font-semibold shadow-lg shadow-sky-900/30 transition shrink-0"
+                className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground font-semibold shadow-lg shadow-sm transition shrink-0"
               >
                 {runningTask ? (
                   <RefreshCw className="w-4 h-4 animate-spin" />
@@ -632,7 +632,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
           {/* Task Results + History */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
             {/* Past tasks sidebar */}
-            <div className="lg:col-span-4 rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden flex flex-col max-h-[540px]">
+            <div className="lg:col-span-4 rounded-2xl border border-slate-800 bg-card overflow-hidden flex flex-col max-h-[540px]">
               <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between text-xs font-medium text-slate-200">
                 <span>派发历史 ({tasks.length})</span>
                 <button
@@ -658,7 +658,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                         key={t.id}
                         onClick={() => setActiveTaskId(t.id)}
                         className={`p-3 cursor-pointer transition flex items-start justify-between gap-2 ${
-                          isActive ? 'bg-sky-500/15 border-l-2 border-sky-400' : 'hover:bg-slate-800/40'
+                          isActive ? 'bg-secondary border-l-2 border-foreground/50' : 'hover:bg-slate-800/40'
                         }`}
                       >
                         <div className="min-w-0 space-y-1">
@@ -701,7 +701,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
               ) : (
                 <>
                   <div className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <div className="font-mono text-sky-300 truncate">$ {activeTask.cmd}</div>
+                    <div className="font-mono text-foreground/90 truncate">$ {activeTask.cmd}</div>
                     <div className="text-[11px] text-slate-400">
                       {new Date(activeTask.created_at).toLocaleString()}
                     </div>
@@ -716,7 +716,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                       return (
                         <div
                           key={`${r.device_id}_${idx}`}
-                          className="rounded-2xl border border-slate-800 bg-[#0b111d] overflow-hidden flex flex-col"
+                          className="rounded-2xl border border-slate-800 bg-card overflow-hidden flex flex-col"
                         >
                           <div className="px-3.5 py-2 border-b border-slate-800 flex items-center justify-between gap-2 text-xs bg-slate-900/70">
                             <div className="flex items-center gap-2 min-w-0">
@@ -748,7 +748,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                               </button>
                             </div>
                           </div>
-                          <div className="p-3 font-mono text-[11px] max-h-60 overflow-auto space-y-2 bg-[#070a12]">
+                          <div className="p-3 font-mono text-[11px] max-h-60 overflow-auto space-y-2 bg-background">
                             {r.stdout && (
                               <pre className="text-slate-200 whitespace-pre-wrap break-all">
                                 {r.stdout}
@@ -784,7 +784,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           <div className="lg:col-span-5 space-y-4">
             {/* Global Sync Settings */}
-            <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-4 sm:p-5 space-y-4 text-xs">
+            <div className="rounded-2xl border border-slate-800 bg-card p-4 sm:p-5 space-y-4 text-xs">
               <div className="flex items-center justify-between">
                 <div>
                   <h3 className="text-sm font-semibold text-white">全局剪贴板同步</h3>
@@ -850,7 +850,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                 type="button"
                 disabled={clipSaving}
                 onClick={() => saveClipboardSettings()}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold transition"
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground font-semibold transition"
               >
                 <Save className="w-3.5 h-3.5" />
                 保存参与设备设置
@@ -858,20 +858,20 @@ export const FleetOpsPanel: React.FC<Props> = ({
             </div>
 
             {/* Manual Push */}
-            <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-4 sm:p-5 space-y-3 text-xs">
+            <div className="rounded-2xl border border-slate-800 bg-card p-4 sm:p-5 space-y-3 text-xs">
               <div className="font-semibold text-white">手动推送文本到选中设备</div>
               <textarea
                 rows={4}
                 value={pushText}
                 onChange={(e) => setPushText(e.target.value)}
                 placeholder="粘贴验证码、代码片段或链接，一键写入所有已勾选设备的系统剪贴板..."
-                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-xl border border-slate-700 bg-slate-950 p-3 text-xs text-slate-100 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
               />
               <button
                 type="button"
                 disabled={pushingClip || !pushText.trim()}
                 onClick={() => handlePushClipboard()}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold transition"
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground font-semibold transition"
               >
                 {pushingClip ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -884,7 +884,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
           </div>
 
           {/* Clipboard History */}
-          <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden flex flex-col">
+          <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-card overflow-hidden flex flex-col">
             <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between text-xs font-medium text-slate-200">
               <span>剪贴板同步历史 ({clipHistory.length})</span>
               <button
@@ -910,7 +910,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                     <div key={item.id} className="p-4 space-y-2 hover:bg-slate-800/25">
                       <div className="flex items-center justify-between gap-2 text-[11px]">
                         <div className="flex items-center gap-2 text-slate-400">
-                          <span className="px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                          <span className="px-2 py-0.5 rounded bg-secondary text-foreground/90 border border-border">
                             {srcName}
                           </span>
                           <span>{new Date(item.created_at).toLocaleString()}</span>
@@ -929,7 +929,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                           </button>
                           <button
                             onClick={() => handlePushClipboard(item.text)}
-                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/30 text-indigo-300 transition"
+                            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-secondary hover:bg-accent border border-border text-foreground/90 transition"
                           >
                             <Send className="w-3 h-3" />
                             重推
@@ -984,7 +984,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                   setRuleEnabled(true);
                   setShowRuleForm((v) => !v);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold transition"
               >
                 <Plus className="w-3.5 h-3.5" />
                 新建告警规则
@@ -995,7 +995,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
           {showRuleForm && (
             <form
               onSubmit={handleSaveRule}
-              className="rounded-2xl border border-sky-500/35 bg-[#0f1624] p-4 sm:p-5 space-y-3.5 text-xs"
+              className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-3.5 text-xs"
             >
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-white">
@@ -1098,7 +1098,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                     type="button"
                     disabled={testingWebhook || !ruleWebhookUrl.trim()}
                     onClick={() => handleTestWebhook()}
-                    className="px-3 py-2 rounded-lg border border-indigo-500/40 bg-indigo-500/15 hover:bg-indigo-500/25 disabled:opacity-40 text-indigo-300 font-medium shrink-0"
+                    className="px-3 py-2 rounded-lg border border-border bg-secondary hover:bg-accent disabled:opacity-40 text-foreground/90 font-medium shrink-0"
                   >
                     {testingWebhook ? '发送中...' : '发送测试通知'}
                   </button>
@@ -1125,7 +1125,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                   <button
                     type="submit"
                     disabled={savingRule}
-                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold"
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground font-semibold"
                   >
                     <Save className="w-3.5 h-3.5" />
                     保存规则
@@ -1147,8 +1147,8 @@ export const FleetOpsPanel: React.FC<Props> = ({
                   key={r.id}
                   className={`rounded-2xl border p-4 space-y-2.5 text-xs ${
                     r.enabled
-                      ? 'border-slate-700/80 bg-[#111929]/90'
-                      : 'border-slate-800 bg-[#0c1220]/70 opacity-70'
+                      ? 'border-slate-700/80 bg-secondary/90'
+                      : 'border-slate-800 bg-card/70 opacity-70'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -1159,7 +1159,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                           {METRIC_LABELS[r.metric] || r.metric}
                           {r.metric !== 'offline' ? ` ${r.threshold}%` : ''}
                         </span>
-                        <span className="px-2 py-0.5 rounded-full text-[10px] border border-indigo-500/35 bg-indigo-500/15 text-indigo-300">
+                        <span className="px-2 py-0.5 rounded-full text-[10px] border border-border bg-secondary text-foreground/90">
                           {WEBHOOK_LABELS[r.webhook_type] || r.webhook_type}
                         </span>
                       </div>
@@ -1184,7 +1184,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
                         onClick={() => handleTestWebhook(r.webhook_url, r.webhook_type)}
-                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-indigo-300 text-[11px]"
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-foreground/90 text-[11px]"
                       >
                         测试
                       </button>
@@ -1219,7 +1219,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
           )}
 
           {/* Alert Events Log */}
-          <div className="rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden">
+          <div className="rounded-2xl border border-slate-800 bg-card overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-800 text-xs font-medium text-slate-200 flex items-center gap-1.5">
               <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
               告警事件日志 ({events.length})
@@ -1297,7 +1297,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
               </button>
               <button
                 onClick={() => onOpenShareModal(null)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold transition"
               >
                 <Plus className="w-3.5 h-3.5" />
                 新建分享链接
@@ -1305,7 +1305,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden">
+          <div className="rounded-2xl border border-slate-800 bg-card overflow-hidden">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="bg-slate-900/70 text-slate-400 border-b border-slate-800">
@@ -1352,7 +1352,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                                 可控制
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-sky-500/40 bg-sky-500/15 text-sky-300 text-[11px]">
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-border bg-secondary text-foreground/90 text-[11px]">
                                 <Eye className="w-3 h-3" />
                                 仅观看
                               </span>
@@ -1375,7 +1375,7 @@ export const FleetOpsPanel: React.FC<Props> = ({
                               {url && !expired && (
                                 <button
                                   onClick={() => copyText(`share_${s.id}`, url, '分享链接已复制')}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 transition"
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-foreground/90 transition"
                                 >
                                   {copiedId === `share_${s.id}` ? (
                                     <Check className="w-3 h-3 text-emerald-400" />

@@ -154,19 +154,19 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
   return (
     <div className="space-y-6">
       {/* Cloudflare Edge DO Emergency Status */}
-      <div className="rounded-2xl border border-violet-500/30 bg-violet-500/10 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="rounded-2xl border border-border bg-secondary p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
-          <Cloud className="w-5 h-5 text-violet-300 mt-0.5 shrink-0" />
+          <Cloud className="w-5 h-5 text-foreground/90 mt-0.5 shrink-0" />
           <div>
-            <div className="text-sm font-semibold text-violet-200">
+            <div className="text-sm font-semibold text-foreground/90">
               Cloudflare Edge Durable Object 应急信令兜底已就绪
             </div>
-            <p className="text-xs text-violet-300/80 mt-0.5">
+            <p className="text-xs text-foreground/90/80 mt-0.5">
               所有重要数据（设备台账、密钥、服务映射、节点配置）均永久存在 Cloudflare D1。即使旧 ECS 到期离线，所有设备都会自动切入 CF 应急信令保持 P2P 不断联，待新 ECS 上线后一键热切换即可。
             </p>
           </div>
         </div>
-        <div className="text-xs font-mono text-violet-200 shrink-0">
+        <div className="text-xs font-mono text-foreground/90 shrink-0">
           应急在线设备：{edgeDo?.online_agents ?? 0} 台
         </div>
       </div>
@@ -189,13 +189,13 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
             <div
               key={n.id}
               className={`rounded-2xl border p-4 space-y-3 ${
-                n.is_active ? 'border-emerald-500/50 bg-[#0f1c24]/90' : 'border-slate-800 bg-[#111929]/80'
+                n.is_active ? 'border-emerald-500/50 bg-card/90' : 'border-slate-800 bg-secondary/80'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
                 <div>
                   <div className="flex items-center gap-2">
-                    <Server className="w-4 h-4 text-sky-400" />
+                    <Server className="w-4 h-4 text-foreground/90" />
                     <span className="font-semibold text-sm text-white">{n.name}</span>
                     {n.is_active && (
                       <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-medium">
@@ -204,7 +204,7 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
                     )}
                     <span
                       className={`px-2 py-0.5 rounded-full text-[10px] ${
-                        n.health.ok ? 'bg-sky-500/15 text-sky-300' : 'bg-rose-500/15 text-rose-300'
+                        n.health.ok ? 'bg-secondary text-foreground/90' : 'bg-rose-500/15 text-rose-300'
                       }`}
                     >
                       {n.health.ok ? `在线 ${n.health.latency_ms}ms` : '离线/不可达'}
@@ -265,7 +265,7 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
       </div>
 
       {/* Add new ECS node form */}
-      <form onSubmit={handleAddNode} className="rounded-2xl border border-slate-800 bg-[#0f1624] p-5 space-y-3.5">
+      <form onSubmit={handleAddNode} className="rounded-2xl border border-slate-800 bg-card p-5 space-y-3.5">
         <div className="text-sm font-semibold text-white">新增备用 / 新迁入 ECS 中继节点</div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
           <input
@@ -298,7 +298,7 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
             <button
               type="submit"
               disabled={creating}
-              className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
+              className="flex-1 inline-flex items-center justify-center gap-1 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium"
             >
               <Plus className="w-3.5 h-3.5" />
               添加节点
@@ -308,13 +308,13 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
       </form>
 
       {/* EdgeNet / cf-webhook integration */}
-      <form onSubmit={saveWebhook} className="rounded-2xl border border-slate-800 bg-[#0f1624] p-5 space-y-3">
+      <form onSubmit={saveWebhook} className="rounded-2xl border border-slate-800 bg-card p-5 space-y-3">
         <div className="flex items-center gap-2">
           <Bell className="w-4 h-4 text-amber-400" />
           <h3 className="text-sm font-semibold text-white">EdgeNet（cf-webhook）安全事件通知联动</h3>
         </div>
         <p className="text-xs text-slate-400">
-          填入你在 <code className="text-sky-300">https://net.b1uegrey.xyz</code> 创建的 Webhook 频道地址，设备配对、远程桌面/SSH 连接、SSH 一键部署与 ECS 主节点切换事件将实时推送过去。
+          填入你在 <code className="text-foreground/90">https://net.b1uegrey.xyz</code> 创建的 Webhook 频道地址，设备配对、远程桌面/SSH 连接、SSH 一键部署与 ECS 主节点切换事件将实时推送过去。
         </p>
         <div className="flex flex-col sm:flex-row gap-2.5">
           <input
@@ -326,7 +326,7 @@ export const RelayNodesPanel: React.FC<Props> = ({ onToast }) => {
           <button
             type="submit"
             disabled={savingWh}
-            className="px-4 py-2 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-medium"
+            className="px-4 py-2 rounded-lg bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium"
           >
             保存配置
           </button>

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Dialog, DialogContent } from '@b1uegrey/ui';
 import {
   X,
   Cpu,
@@ -55,7 +56,7 @@ function clampPct(val: number): number {
   return Math.max(0, Math.min(100, Math.round(val)));
 }
 
-function barColor(pct: number, normalCls = 'bg-sky-500'): string {
+function barColor(pct: number, normalCls = 'bg-primary'): string {
   if (pct >= 90) return 'bg-rose-500';
   if (pct >= 75) return 'bg-amber-500';
   return normalCls;
@@ -281,20 +282,18 @@ export const DeviceDetailModal: React.FC<Props> = ({
   );
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-2xl border border-slate-700/80 bg-[#0f1624] shadow-2xl overflow-hidden">
+    <Dialog open={true} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent
+        hideCloseButton
+        className="w-full max-w-2xl max-h-[88vh] flex flex-col p-0 gap-0 rounded-2xl border border-border bg-card shadow-2xl overflow-hidden"
+      >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-800 bg-[#0b111e]">
+        <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-slate-800 bg-card">
           <div className="flex items-center gap-3 min-w-0">
             <div
               className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border ${
                 device.online
-                  ? 'bg-sky-500/15 text-sky-400 border-sky-500/30'
+                  ? 'bg-secondary text-foreground/90 border-border'
                   : 'bg-slate-800 text-slate-500 border-slate-700'
               }`}
             >
@@ -332,12 +331,12 @@ export const DeviceDetailModal: React.FC<Props> = ({
         </div>
 
         {/* Main Modal Tabs */}
-        <div className="flex items-center gap-1 px-5 pt-3 pb-2 border-b border-slate-800/80 bg-[#0d1422]">
+        <div className="flex items-center gap-1 px-5 pt-3 pb-2 border-b border-slate-800/80 bg-card">
           <button
             onClick={() => setActiveTab('hardware')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
               activeTab === 'hardware'
-                ? 'bg-sky-600 text-white shadow-sm'
+                ? 'bg-primary text-primary-foreground shadow-sm'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
             }`}
           >
@@ -348,7 +347,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
             onClick={() => setActiveTab('creds')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
               activeTab === 'creds'
-                ? 'bg-indigo-600 text-white shadow-sm'
+                ? 'bg-primary text-primary-foreground shadow-sm'
                 : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/70'
             }`}
           >
@@ -386,10 +385,10 @@ export const DeviceDetailModal: React.FC<Props> = ({
                     <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 space-y-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
-                          <Cpu className="w-3.5 h-3.5 text-sky-400" />
+                          <Cpu className="w-3.5 h-3.5 text-foreground/90" />
                           处理器 (CPU)
                         </span>
-                        <span className="font-mono font-semibold text-sky-300">{cpuPct}%</span>
+                        <span className="font-mono font-semibold text-foreground/90">{cpuPct}%</span>
                       </div>
                       <div className="text-[11px] text-slate-200 truncate" title={hw.cpu_model}>
                         {hw.cpu_model || `${hw.cpu_cores || device.cpu_cores || '-'} 核处理器`}
@@ -397,7 +396,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                       <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
                         <div
                           style={{ width: `${cpuPct}%` }}
-                          className={`h-full rounded-full transition-all ${barColor(cpuPct, 'bg-sky-500')}`}
+                          className={`h-full rounded-full transition-all ${barColor(cpuPct, 'bg-primary')}`}
                         />
                       </div>
                       <div className="text-[11px] text-slate-500">
@@ -434,10 +433,10 @@ export const DeviceDetailModal: React.FC<Props> = ({
                     <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 space-y-2">
                       <div className="flex items-center justify-between text-xs">
                         <span className="inline-flex items-center gap-1.5 text-slate-300 font-medium">
-                          <HardDrive className="w-3.5 h-3.5 text-indigo-400" />
+                          <HardDrive className="w-3.5 h-3.5 text-foreground/90" />
                           系统磁盘
                         </span>
-                        <span className="font-mono font-semibold text-indigo-300">{diskPct}%</span>
+                        <span className="font-mono font-semibold text-foreground/90">{diskPct}%</span>
                       </div>
                       <div className="text-[11px] font-mono text-slate-200">
                         {hw.disk_used_gb.toFixed(1)} GB / {hw.disk_total_gb.toFixed(1)} GB
@@ -445,14 +444,14 @@ export const DeviceDetailModal: React.FC<Props> = ({
                       <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
                         <div
                           style={{ width: `${diskPct}%` }}
-                          className={`h-full rounded-full transition-all ${barColor(diskPct, 'bg-indigo-500')}`}
+                          className={`h-full rounded-full transition-all ${barColor(diskPct, 'bg-primary')}`}
                         />
                       </div>
                     </div>
 
                     <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-3.5 flex flex-col justify-between">
                       <div className="flex items-center gap-1.5 text-xs text-slate-300 font-medium">
-                        <Clock className="w-3.5 h-3.5 text-violet-400" />
+                        <Clock className="w-3.5 h-3.5 text-foreground/90" />
                         系统运行时长 (Uptime)
                       </div>
                       <div className="text-base font-semibold text-white mt-1.5">
@@ -468,21 +467,21 @@ export const DeviceDetailModal: React.FC<Props> = ({
                   {hw.gpus && hw.gpus.length > 0 && (
                     <div className="space-y-2">
                       <div className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-violet-400" />
+                        <Sparkles className="w-3.5 h-3.5 text-foreground/90" />
                         图形处理器 (GPU · {hw.gpus.length})
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         {hw.gpus.map((g, idx) => (
                           <div
                             key={`${g.name}-${idx}`}
-                            className="rounded-xl border border-violet-500/25 bg-violet-500/5 p-3 space-y-1.5"
+                            className="rounded-xl border border-border bg-secondary p-3 space-y-1.5"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <div className="text-xs font-medium text-slate-100 truncate" title={g.name}>
                                 {g.name}
                               </div>
                               {typeof g.util_pct === 'number' && (
-                                <span className="font-mono text-[11px] text-violet-300 shrink-0">
+                                <span className="font-mono text-[11px] text-foreground/90 shrink-0">
                                   {clampPct(g.util_pct)}%
                                 </span>
                               )}
@@ -498,7 +497,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                               <div className="w-full h-1 rounded-full bg-slate-800 overflow-hidden">
                                 <div
                                   style={{ width: `${clampPct(g.util_pct)}%` }}
-                                  className="h-full rounded-full bg-violet-500"
+                                  className="h-full rounded-full bg-primary"
                                 />
                               </div>
                             )}
@@ -541,7 +540,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
               {/* Network & Capabilities Section */}
               <div className="rounded-xl border border-slate-800 bg-slate-900/50 p-4 space-y-3">
                 <div className="text-xs font-medium text-slate-200 flex items-center gap-1.5">
-                  <Network className="w-3.5 h-3.5 text-sky-400" />
+                  <Network className="w-3.5 h-3.5 text-foreground/90" />
                   网络与能力详情
                 </div>
 
@@ -571,7 +570,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                             href={`https://${device.domain}`}
                             target="_blank"
                             rel="noreferrer"
-                            className="font-mono text-sky-300 hover:underline truncate inline-flex items-center gap-1"
+                            className="font-mono text-foreground/90 hover:underline truncate inline-flex items-center gap-1"
                           >
                             <Globe className="w-3 h-3 shrink-0" />
                             <span className="truncate">{device.domain}</span>
@@ -624,7 +623,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                     <span
                       className={`px-2 py-0.5 rounded-full border ${
                         device.has_display
-                          ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                          ? 'border-border bg-secondary text-foreground/90'
                           : 'border-slate-700 bg-slate-800/70 text-slate-500'
                       }`}
                     >
@@ -633,7 +632,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                     <span
                       className={`px-2 py-0.5 rounded-full border ${
                         device.has_rdp
-                          ? 'border-indigo-500/40 bg-indigo-500/15 text-indigo-300'
+                          ? 'border-border bg-secondary text-foreground/90'
                           : 'border-slate-700 bg-slate-800/70 text-slate-500'
                       }`}
                     >
@@ -642,7 +641,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                     <span
                       className={`px-2 py-0.5 rounded-full border ${
                         device.has_vnc
-                          ? 'border-violet-500/40 bg-violet-500/15 text-violet-300'
+                          ? 'border-border bg-secondary text-foreground/90'
                           : 'border-slate-700 bg-slate-800/70 text-slate-500'
                       }`}
                     >
@@ -774,7 +773,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
 
               {credsLoading ? (
                 <div className="py-10 flex items-center justify-center gap-2.5 text-xs text-slate-400">
-                  <div className="w-4 h-4 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin" />
+                  <div className="w-4 h-4 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
                   <span>正在解密云端凭据...</span>
                 </div>
               ) : credsError ? (
@@ -795,8 +794,8 @@ export const DeviceDetailModal: React.FC<Props> = ({
                     {(
                       [
                         { id: 'ssh', label: 'SSH 凭据', saved: hasSsh, activeCls: 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200' },
-                        { id: 'rdp', label: 'RDP 凭据', saved: hasRdp, activeCls: 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200' },
-                        { id: 'vnc', label: 'VNC 凭据', saved: hasVnc, activeCls: 'border-violet-500/60 bg-violet-500/15 text-violet-200' },
+                        { id: 'rdp', label: 'RDP 凭据', saved: hasRdp, activeCls: 'border-border bg-secondary text-foreground/90' },
+                        { id: 'vnc', label: 'VNC 凭据', saved: hasVnc, activeCls: 'border-border bg-secondary text-foreground/90' },
                       ] as const
                     ).map((item) => (
                       <button
@@ -913,7 +912,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                             value={rdpUser}
                             onChange={(e) => setRdpUser(e.target.value)}
                             placeholder="Windows 用户名或微软邮箱"
-                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-foreground/40 focus:outline-none"
                           />
                         </div>
                         <div>
@@ -924,7 +923,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                               value={rdpPass}
                               onChange={(e) => setRdpPass(e.target.value)}
                               placeholder="输入系统登录密码"
-                              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 pr-9 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 pr-9 text-xs text-white focus:border-foreground/40 focus:outline-none"
                             />
                             <button
                               type="button"
@@ -945,7 +944,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                             value={rdpDomain}
                             onChange={(e) => setRdpDomain(e.target.value)}
                             placeholder="个人电脑通常留空"
-                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-foreground/40 focus:outline-none"
                           />
                         </div>
                         <div>
@@ -953,7 +952,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                           <select
                             value={rdpSecurity}
                             onChange={(e) => setRdpSecurity(e.target.value as RdpSecurity)}
-                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-slate-200 focus:border-foreground/40 focus:outline-none"
                           >
                             <option value="any">自动协商 (any)</option>
                             <option value="nla">Windows NLA (nla)</option>
@@ -977,7 +976,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                           type="button"
                           disabled={savingKind === 'rdp'}
                           onClick={() => handleSaveCreds('rdp')}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground text-xs font-semibold transition"
                         >
                           <Save className="w-3.5 h-3.5" />
                           {savingKind === 'rdp' ? '加密保存中...' : '加密保存至 D1'}
@@ -997,7 +996,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                             value={vncUser}
                             onChange={(e) => setVncUser(e.target.value)}
                             placeholder="传统 VNC 仅密码时可留空"
-                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-violet-500 focus:outline-none"
+                            className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-foreground/40 focus:outline-none"
                           />
                         </div>
                         <div>
@@ -1008,7 +1007,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                               value={vncPass}
                               onChange={(e) => setVncPass(e.target.value)}
                               placeholder="输入 VNC / 屏幕共享密码"
-                              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 pr-9 text-xs text-white focus:border-violet-500 focus:outline-none"
+                              className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 pr-9 text-xs text-white focus:border-foreground/40 focus:outline-none"
                             />
                             <button
                               type="button"
@@ -1035,7 +1034,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
                           type="button"
                           disabled={savingKind === 'vnc'}
                           onClick={() => handleSaveCreds('vnc')}
-                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-violet-600 hover:bg-violet-500 disabled:opacity-50 text-white text-xs font-semibold transition"
+                          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground text-xs font-semibold transition"
                         >
                           <Save className="w-3.5 h-3.5" />
                           {savingKind === 'vnc' ? '加密保存中...' : '加密保存至 D1'}
@@ -1048,7 +1047,7 @@ export const DeviceDetailModal: React.FC<Props> = ({
             </div>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 };

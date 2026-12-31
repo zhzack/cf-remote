@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { Dialog, DialogContent } from '@b1uegrey/ui';
 import {
   X,
   Share2,
@@ -132,17 +133,14 @@ export const ShareModal: React.FC<Props> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-[#0f1624] shadow-2xl overflow-hidden"
-        onClick={(e) => e.stopPropagation()}
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent
+        hideCloseButton
+        className="w-full max-w-md p-0 gap-0 rounded-2xl border border-border bg-card shadow-2xl overflow-hidden"
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-xl bg-secondary border border-border text-foreground/90 flex items-center justify-center">
               <Share2 className="w-4 h-4" />
             </div>
             <div>
@@ -170,13 +168,13 @@ export const ShareModal: React.FC<Props> = ({
                     className={`px-2 py-0.5 rounded-full text-[11px] border ${
                       created.permission === 'control'
                         ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                        : 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                        : 'border-border bg-secondary text-foreground/90'
                     }`}
                   >
                     {created.permission === 'control' ? '允许键鼠控制' : '仅观看 (只读)'}
                   </span>
                 </div>
-                <div className="rounded-lg border border-slate-700/90 bg-slate-950/90 p-2.5 font-mono text-xs text-sky-300 break-all select-all">
+                <div className="rounded-lg border border-slate-700/90 bg-slate-950/90 p-2.5 font-mono text-xs text-foreground/90 break-all select-all">
                   {fullShareUrl}
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -191,7 +189,7 @@ export const ShareModal: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={handleCopy}
-                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition"
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold transition"
                 >
                   {copied ? <Check className="w-4 h-4 text-emerald-200" /> : <Copy className="w-4 h-4" />}
                   {copied ? '已复制链接' : '一键复制链接'}
@@ -212,7 +210,7 @@ export const ShareModal: React.FC<Props> = ({
                 <button
                   type="button"
                   onClick={() => setCreated(null)}
-                  className="text-xs text-slate-400 hover:text-sky-300 transition"
+                  className="text-xs text-slate-400 hover:text-foreground/90 transition"
                 >
                   继续生成另一个链接
                 </button>
@@ -233,7 +231,7 @@ export const ShareModal: React.FC<Props> = ({
                   <select
                     value={selectedDeviceId}
                     onChange={(e) => setSelectedDeviceId(e.target.value)}
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-foreground/40 focus:outline-none"
                   >
                     <option value="">请选择设备...</option>
                     {devices.map((d) => (
@@ -254,12 +252,12 @@ export const ShareModal: React.FC<Props> = ({
                     onClick={() => setPermission('view')}
                     className={`flex flex-col items-start gap-1 p-3 rounded-xl border text-left transition ${
                       permission === 'view'
-                        ? 'border-sky-500 bg-sky-500/15 text-white'
+                        ? 'border-foreground/50 bg-secondary text-white'
                         : 'border-slate-700/80 bg-slate-900/70 text-slate-300 hover:border-slate-600'
                     }`}
                   >
                     <span className="inline-flex items-center gap-1.5 font-semibold">
-                      <Eye className="w-3.5 h-3.5 text-sky-400" />
+                      <Eye className="w-3.5 h-3.5 text-foreground/90" />
                       仅观看 (只读)
                     </span>
                     <span className="text-[11px] text-slate-400">可看桌面画面，禁止键鼠与文件操作</span>
@@ -298,7 +296,7 @@ export const ShareModal: React.FC<Props> = ({
                       onClick={() => setTtlMinutes(opt.value)}
                       className={`py-2 px-2 rounded-xl border font-medium transition ${
                         ttlMinutes === opt.value
-                          ? 'border-indigo-500 bg-indigo-600 text-white'
+                          ? 'border-foreground/50 bg-primary text-primary-foreground'
                           : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
                       }`}
                     >
@@ -315,7 +313,7 @@ export const ShareModal: React.FC<Props> = ({
                     value={label}
                     onChange={(e) => setLabel(e.target.value)}
                     placeholder="如：给同事演示 / 远程排障"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -327,7 +325,7 @@ export const ShareModal: React.FC<Props> = ({
                     value={maxUses}
                     onChange={(e) => setMaxUses(e.target.value)}
                     placeholder="不限"
-                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
                   />
                 </div>
               </div>
@@ -349,7 +347,7 @@ export const ShareModal: React.FC<Props> = ({
                 <button
                   type="submit"
                   disabled={submitting || !selectedDeviceId}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white font-semibold transition"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground font-semibold transition"
                 >
                   {submitting ? (
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -362,7 +360,7 @@ export const ShareModal: React.FC<Props> = ({
             </form>
           )}
         </div>
-      </div>
-    </div>
+      </DialogContent>
+    </Dialog>
   );
 };

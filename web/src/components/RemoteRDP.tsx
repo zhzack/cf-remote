@@ -939,7 +939,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
   return (
     <div
       ref={rootRef}
-      className="fixed inset-0 z-40 flex flex-col bg-[#05080f] text-slate-100 select-none overflow-hidden"
+      className="fixed inset-0 z-40 flex flex-col bg-background text-slate-100 select-none overflow-hidden"
     >
       {/* Invisible top hover zone to reveal auto-hide HUD */}
       <div
@@ -959,7 +959,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
         }`}
       >
         <div className="mx-auto max-w-6xl mt-2 px-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-700/80 bg-[#0b1220]/95 backdrop-blur px-3.5 py-2 shadow-2xl">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-700/80 bg-card/95 backdrop-blur px-3.5 py-2 shadow-2xl">
             <div className="flex items-center gap-2.5 min-w-0">
               <button
                 onClick={onExit}
@@ -973,7 +973,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                   <span className="text-xs font-semibold text-white truncate">
                     {ticket.device.name}
                   </span>
-                  <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-[10px] font-medium text-indigo-300">
+                  <span className="px-1.5 py-0.5 rounded bg-secondary border border-border text-[10px] font-medium text-foreground/90">
                     网页 RDP
                   </span>
                   {remoteSize.w > 0 && (
@@ -1037,7 +1037,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                 onClick={() => setShowSettings((v) => !v)}
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs transition ${
                   showSettings
-                    ? 'bg-sky-600 text-white'
+                    ? 'bg-primary text-primary-foreground'
                     : 'bg-slate-800 hover:bg-slate-700 text-slate-200'
                 }`}
               >
@@ -1060,17 +1060,17 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       {/* Main RDP Canvas Stage */}
       <div
         ref={stageRef}
-        className="flex-1 w-full h-full relative flex items-center justify-center overflow-auto bg-[#05080f]"
+        className="flex-1 w-full h-full relative flex items-center justify-center overflow-auto bg-background"
       >
         <div ref={displayWrapRef} className="relative" />
 
         {/* Loading / Connecting / Error / Disconnected Overlay */}
         {(status === 'loading-creds' || status === 'connecting' || status === 'error' || status === 'disconnected') && (
-          <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#060a12]/85 backdrop-blur-sm p-4">
-            <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-[#0f1624] p-6 text-center shadow-2xl space-y-4">
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/85 backdrop-blur-sm p-4">
+            <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-card p-6 text-center shadow-2xl space-y-4">
               {status === 'loading-creds' || status === 'connecting' ? (
                 <>
-                  <div className="w-10 h-10 rounded-full border-2 border-indigo-500 border-t-transparent animate-spin mx-auto" />
+                  <div className="w-10 h-10 rounded-full border-2 border-foreground border-t-transparent animate-spin mx-auto" />
                   <div className="text-sm font-semibold text-white">{ticket.device.name} · 网页 RDP</div>
                   <div className="text-xs text-slate-400">{statusMsg}</div>
                 </>
@@ -1086,7 +1086,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                   <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                     <button
                       onClick={() => setReconnectSeq((n) => n + 1)}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-medium transition"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-medium transition"
                     >
                       <RefreshCw className="w-3.5 h-3.5" />
                       重新连接
@@ -1117,13 +1117,13 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
 
         {/* RDP Login Form Overlay */}
         {status === 'need-creds' && (
-          <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#060a12]/90 backdrop-blur-sm p-4">
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/90 backdrop-blur-sm p-4">
             <form
               onSubmit={handleSubmitCreds}
-              className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-[#0f1624] p-6 shadow-2xl space-y-4"
+              className="w-full max-w-md rounded-2xl border border-slate-700/80 bg-card p-6 shadow-2xl space-y-4"
             >
               <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-indigo-500/15 border border-indigo-500/35 text-indigo-400 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-xl bg-secondary border border-border text-foreground/90 flex items-center justify-center shrink-0">
                   <Monitor className="w-5 h-5" />
                 </div>
                 <div className="min-w-0">
@@ -1146,7 +1146,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     placeholder={ticket.device.os === 'windows' ? 'Windows 用户名或微软邮箱 (如 Grey)' : 'Linux 用户名 (如 ubuntu)'}
-                    className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                    className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-foreground/40 focus:outline-none"
                   />
                 </div>
 
@@ -1159,7 +1159,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="输入目标机系统密码"
-                      className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 pr-9 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 pr-9 text-xs text-white focus:border-foreground/40 focus:outline-none"
                     />
                     <button
                       type="button"
@@ -1177,7 +1177,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                     <select
                       value={security}
                       onChange={(e) => setSecurity(e.target.value as RdpSecurity)}
-                      className="w-full rounded-xl bg-slate-950 border border-slate-700 px-2.5 py-2 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl bg-slate-950 border border-slate-700 px-2.5 py-2 text-xs text-slate-200 focus:border-foreground/40 focus:outline-none"
                     >
                       <option value="any">自动协商 (推荐)</option>
                       <option value="nla">Windows NLA</option>
@@ -1192,7 +1192,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                       value={domain}
                       onChange={(e) => setDomain(e.target.value)}
                       placeholder="通常留空"
-                      className="w-full rounded-xl bg-slate-950 border border-slate-700 px-2.5 py-2 text-xs text-white focus:border-indigo-500 focus:outline-none"
+                      className="w-full rounded-xl bg-slate-950 border border-slate-700 px-2.5 py-2 text-xs text-white focus:border-foreground/40 focus:outline-none"
                     />
                   </div>
                 </div>
@@ -1202,7 +1202,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                     type="checkbox"
                     checked={saveToCloud}
                     onChange={(e) => setSaveToCloud(e.target.checked)}
-                    className="rounded border-slate-600 bg-slate-900 text-indigo-500"
+                    className="rounded border-slate-600 bg-slate-900 text-foreground/90"
                   />
                   <Shield className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                   <span>使用 AES-256-GCM 加密保存至我的 Cloudflare 数据库，下次免密秒连</span>
@@ -1219,7 +1219,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition"
+                  className="px-5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold transition"
                 >
                   立即连接 RDP
                 </button>
@@ -1233,27 +1233,27 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
       {status === 'connected' && (
         <button
           onClick={() => setShowSettings((v) => !v)}
-          className="fixed bottom-3 right-3 z-40 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-700/80 bg-[#0b1220]/85 hover:bg-[#131d33] backdrop-blur text-[11px] font-mono text-slate-200 shadow-lg transition"
+          className="fixed bottom-3 right-3 z-40 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-slate-700/80 bg-card/85 hover:bg-secondary backdrop-blur text-[11px] font-mono text-slate-200 shadow-lg transition"
           title="点击打开网页 RDP 设置面板 (Ctrl+Alt+H 呼出顶栏)"
         >
           {route === 'webrtc-direct' ? (
             <Zap className="w-3 h-3 text-emerald-400" />
           ) : (
-            <Wifi className="w-3 h-3 text-sky-400" />
+            <Wifi className="w-3 h-3 text-foreground/90" />
           )}
-          <span className={route === 'webrtc-direct' ? 'text-emerald-300' : 'text-sky-300'}>
+          <span className={route === 'webrtc-direct' ? 'text-emerald-300' : 'text-foreground/90'}>
             {routeBadgeText}
           </span>
           <span className="text-slate-500">·</span>
           <span className="text-amber-300">{rdpStats.rxMbps.toFixed(1)}Mbps</span>
           <span className="text-slate-500">·</span>
-          <span className="text-indigo-300">RDP</span>
+          <span className="text-foreground/90">RDP</span>
         </button>
       )}
 
       {/* Clipboard Modal */}
       {showClipboard && (
-        <div className="fixed top-16 right-4 z-50 w-80 rounded-2xl border border-slate-700 bg-[#0f1624]/95 backdrop-blur p-4 shadow-2xl space-y-3">
+        <div className="fixed top-16 right-4 z-50 w-80 rounded-2xl border border-slate-700 bg-card/95 backdrop-blur p-4 shadow-2xl space-y-3">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-white">远程 RDP 剪贴板同步</span>
             <button onClick={() => setShowClipboard(false)} className="text-slate-400 hover:text-white">
@@ -1265,7 +1265,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             value={clipText}
             onChange={(e) => setClipText(e.target.value)}
             placeholder="在此粘贴文本后点击发送，即可同步到远端 Windows / Ubuntu 剪贴板"
-            className="w-full rounded-xl bg-slate-950 border border-slate-700 p-2.5 text-xs text-slate-100 focus:border-indigo-500 focus:outline-none"
+            className="w-full rounded-xl bg-slate-950 border border-slate-700 p-2.5 text-xs text-slate-100 focus:border-foreground/40 focus:outline-none"
           />
           <div className="flex justify-end gap-2">
             <button
@@ -1281,7 +1281,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             </button>
             <button
               onClick={sendClipboardToRemote}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-xs text-white font-medium"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-primary hover:bg-primary text-xs text-primary-foreground font-medium"
             >
               <Send className="w-3 h-3" />
               发送到远端
@@ -1292,7 +1292,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
 
       {/* Settings Drawer */}
       {showSettings && (
-        <div className="fixed top-16 right-4 z-50 w-80 max-h-[82vh] overflow-y-auto rounded-2xl border border-slate-700 bg-[#0f1624]/95 backdrop-blur p-4 shadow-2xl space-y-4">
+        <div className="fixed top-16 right-4 z-50 w-80 max-h-[82vh] overflow-y-auto rounded-2xl border border-slate-700 bg-card/95 backdrop-blur p-4 shadow-2xl space-y-4">
           <div className="flex items-center justify-between">
             <div className="text-xs font-semibold text-white">网页 RDP 设置与诊断</div>
             <button onClick={() => setShowSettings(false)} className="text-slate-400 hover:text-white">
@@ -1314,7 +1314,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
             </div>
             <div>
               <div className="text-[10px] text-slate-500">累计流量</div>
-              <div className="text-[11px] font-mono text-sky-300 mt-0.5">{rdpStats.totalMB.toFixed(1)} MB</div>
+              <div className="text-[11px] font-mono text-foreground/90 mt-0.5">{rdpStats.totalMB.toFixed(1)} MB</div>
             </div>
           </div>
 
@@ -1334,7 +1334,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                   onClick={() => setTransportMode(m.id)}
                   className={`py-1.5 rounded-lg text-[11px] font-medium transition ${
                     transportMode === m.id
-                      ? 'bg-indigo-600 text-white'
+                      ? 'bg-primary text-primary-foreground'
                       : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                   }`}
                 >
@@ -1360,7 +1360,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                   onClick={() => setDisplayFit(m.id)}
                   className={`py-1.5 rounded-lg text-[11px] font-medium transition ${
                     displayFit === m.id
-                      ? 'bg-sky-600 text-white'
+                      ? 'bg-primary text-primary-foreground'
                       : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
                   }`}
                 >
@@ -1379,7 +1379,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
               </label>
               <button
                 onClick={() => triggerManualResize()}
-                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-sky-300"
+                className="px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-foreground/90"
               >
                 立即同步
               </button>
@@ -1533,7 +1533,7 @@ export const RemoteRDP: React.FC<Props> = ({ ticket, onChangePort, onExit }) => 
                 setActiveCreds(null);
                 setStatus('need-creds');
               }}
-              className="text-[11px] text-sky-400 hover:underline"
+              className="text-[11px] text-foreground/90 hover:underline"
             >
               切换账号 / 密码
             </button>

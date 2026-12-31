@@ -210,9 +210,9 @@ export const RemoteTerminal: React.FC<Props> = ({
   };
 
   return (
-    <div className="flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden bg-[#080c14] relative">
+    <div className="flex flex-col w-full h-full min-w-0 min-h-0 overflow-hidden bg-background relative">
       {/* Terminal mode switcher & mobile shortcut bar */}
-      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-800 bg-[#0c1220] overflow-x-auto">
+      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-slate-800 bg-card overflow-x-auto">
         <div className="flex items-center gap-2 shrink-0">
           <div className="inline-flex rounded-lg bg-slate-900 p-0.5 border border-slate-800 text-[11px]">
             <button
@@ -221,7 +221,7 @@ export const RemoteTerminal: React.FC<Props> = ({
                 setSshConnected(false);
               }}
               className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md transition ${
-                authMode === 'native' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-white'
+                authMode === 'native' ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-primary-foreground'
               }`}
             >
               <Terminal className="w-3 h-3" />
@@ -273,10 +273,10 @@ export const RemoteTerminal: React.FC<Props> = ({
 
       {/* Password / Key SSH login overlay */}
       {authMode === 'ssh' && !sshConnected && (
-        <div className="absolute inset-x-0 bottom-0 top-10 z-20 flex items-center justify-center bg-[#080c14]/95 backdrop-blur-sm p-4 overflow-y-auto">
+        <div className="absolute inset-x-0 bottom-0 top-10 z-20 flex items-center justify-center bg-background/95 backdrop-blur-sm p-4 overflow-y-auto">
           <form
             onSubmit={handleSSHLogin}
-            className="w-full max-w-sm rounded-2xl border border-slate-700/80 bg-[#0f1624] p-5 shadow-2xl space-y-3.5"
+            className="w-full max-w-sm rounded-2xl border border-slate-700/80 bg-card p-5 shadow-2xl space-y-3.5"
           >
             <div className="flex items-center gap-2.5">
               <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 flex items-center justify-center">

@@ -61,7 +61,7 @@ function formatTs(ts: number): string {
 function scopeBadgeCls(scope: string): string {
   if (scope === 'creds:read') return 'border-amber-500/40 bg-amber-500/15 text-amber-300';
   if (scope === 'devices:exec') return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300';
-  return 'border-sky-500/40 bg-sky-500/15 text-sky-300';
+  return 'border-border bg-secondary text-foreground/90';
 }
 
 export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
@@ -256,20 +256,20 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
   return (
     <div className="space-y-6">
       {/* Banner Header */}
-      <div className="rounded-2xl border border-indigo-500/30 bg-gradient-to-r from-[#11192d] via-[#10182b] to-[#13172d] p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="rounded-2xl border border-border bg-gradient-to-r from-card via-background to-background p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-3.5">
-          <div className="w-11 h-11 rounded-2xl bg-indigo-500/15 border border-indigo-500/35 text-indigo-400 flex items-center justify-center shrink-0">
+          <div className="w-11 h-11 rounded-2xl bg-secondary border border-border text-foreground/90 flex items-center justify-center shrink-0">
             <Bot className="w-5 h-5" />
           </div>
           <div>
             <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base font-semibold text-white">AI Agent 跨设备集群调度 & Skill 中心</h2>
-              <span className="px-2 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-500/40 text-[10px] font-medium text-indigo-300">
+              <span className="px-2 py-0.5 rounded-full bg-secondary border border-border text-[10px] font-medium text-foreground/90">
                 Personal Access Token
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-              为 Antigravity / Claude Code / OpenClaw 等 AI Agent 签发细粒度 <code className="text-sky-300">cfr_pat_...</code> 凭据，并一键生成可直接安装的 <code className="text-emerald-300">SKILL.md</code>，让 AI 跨公网查看设备硬件、执行远程命令与编排多机任务。
+              为 Antigravity / Claude Code / OpenClaw 等 AI Agent 签发细粒度 <code className="text-foreground/90">cfr_pat_...</code> 凭据，并一键生成可直接安装的 <code className="text-emerald-300">SKILL.md</code>，让 AI 跨公网查看设备硬件、执行远程命令与编排多机任务。
             </p>
           </div>
         </div>
@@ -288,10 +288,10 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
         {/* Create Token Form */}
         <form
           onSubmit={handleCreateAndBuild}
-          className="lg:col-span-5 rounded-2xl border border-slate-800 bg-[#0f1624] p-5 space-y-4"
+          className="lg:col-span-5 rounded-2xl border border-slate-800 bg-card p-5 space-y-4"
         >
           <div className="flex items-center gap-2 text-sm font-semibold text-white">
-            <KeyRound className="w-4 h-4 text-sky-400" />
+            <KeyRound className="w-4 h-4 text-foreground/90" />
             签发新 Personal Access Token
           </div>
 
@@ -304,7 +304,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
                 value={tokenName}
                 onChange={(e) => setTokenName(e.target.value)}
                 placeholder="例如：Antigravity 本机 / Mac mini 工作站"
-                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-sky-500 focus:outline-none"
+                className="w-full rounded-xl bg-slate-950 border border-slate-700 px-3 py-2 text-xs text-white focus:border-foreground/40 focus:outline-none"
               />
             </div>
 
@@ -323,7 +323,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
                     onClick={() => setExpiresDays(opt.days)}
                     className={`py-1.5 rounded-lg border text-xs font-medium transition ${
                       expiresDays === opt.days
-                        ? 'bg-sky-600 border-sky-500 text-white'
+                        ? 'bg-primary border-foreground/50 text-primary-foreground'
                         : 'bg-slate-900 border-slate-700/80 text-slate-300 hover:bg-slate-800'
                     }`}
                   >
@@ -344,7 +344,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
                       checked
                         ? sc.warn
                           ? 'border-amber-500/50 bg-amber-500/10'
-                          : 'border-sky-500/40 bg-sky-500/10'
+                          : 'border-border bg-secondary'
                         : 'border-slate-800 bg-slate-950/60 hover:border-slate-700'
                     }`}
                   >
@@ -353,7 +353,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
                       checked={checked}
                       disabled={sc.required}
                       onChange={() => toggleScope(sc.id, sc.required)}
-                      className="mt-0.5 rounded border-slate-600 bg-slate-900 text-sky-500"
+                      className="mt-0.5 rounded border-slate-600 bg-slate-900 text-foreground/90"
                     />
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -378,7 +378,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
           <button
             type="submit"
             disabled={creating}
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold shadow-lg shadow-sky-900/30 transition"
+            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground text-xs font-semibold shadow-lg shadow-sm transition"
           >
             <Sparkles className="w-4 h-4" />
             {creating ? '正在生成 Token 并构建 Skill...' : '生成 Token 并构建 Skill'}
@@ -420,7 +420,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
         </form>
 
         {/* Active Tokens Table */}
-        <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden flex flex-col">
+        <div className="lg:col-span-7 rounded-2xl border border-slate-800 bg-card overflow-hidden flex flex-col">
           <div className="px-5 py-3.5 border-b border-slate-800 flex items-center justify-between">
             <div className="text-sm font-semibold text-white">
               已签发的活跃 Token ({tokens.length})
@@ -505,12 +505,12 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
       </div>
 
       {/* Section 2: One-Click SKILL.md Generator */}
-      <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-5 space-y-4">
+      <div className="rounded-2xl border border-slate-800 bg-card p-5 space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div>
             <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-violet-400" />
-              一键生成 AI Agent <code className="text-sky-300">SKILL.md</code>
+              <Sparkles className="w-4 h-4 text-foreground/90" />
+              一键生成 AI Agent <code className="text-foreground/90">SKILL.md</code>
             </h3>
             <p className="text-xs text-slate-400 mt-0.5">
               包含完整 API 端点、当前在线设备目录与安全执行规范，安装后 AI Agent 即可直接跨网调度你的全部受管主机。
@@ -534,7 +534,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
               onClick={() => handleToggleEmbed(false)}
               className={`px-3 py-1.5 rounded-lg font-medium transition ${
                 !embedToken || !mintedToken
-                  ? 'bg-sky-600 text-white'
+                  ? 'bg-primary text-primary-foreground'
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
@@ -550,7 +550,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
               type="button"
               disabled={!skillMd}
               onClick={handleCopySkill}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-medium transition"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-xs font-medium transition"
             >
               {copiedSkill ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedSkill ? '已复制 SKILL.md' : '复制 SKILL.md'}
@@ -566,11 +566,11 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
               下载 SKILL.md
             </button>
 
-            <div className="inline-flex items-center rounded-xl border border-violet-500/40 bg-violet-500/10 overflow-hidden">
+            <div className="inline-flex items-center rounded-xl border border-border bg-secondary overflow-hidden">
               <select
                 value={installShell}
                 onChange={(e) => setInstallShell(e.target.value as 'powershell' | 'bash')}
-                className="bg-transparent px-2.5 py-2 text-xs text-violet-200 border-r border-violet-500/30 focus:outline-none"
+                className="bg-transparent px-2.5 py-2 text-xs text-foreground/90 border-r border-border focus:outline-none"
               >
                 <option value="powershell" className="bg-slate-900">
                   PowerShell
@@ -583,7 +583,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
                 type="button"
                 disabled={!skillMd}
                 onClick={handleCopyInstallCmd}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 hover:bg-violet-500/20 disabled:opacity-40 text-violet-200 text-xs font-medium transition"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 hover:bg-secondary disabled:opacity-40 text-foreground/90 text-xs font-medium transition"
                 title="复制一键写入 ~/.gemini/config/skills/cf-remote-fleet/SKILL.md 的命令"
               >
                 {copiedInstall ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Terminal className="w-3.5 h-3.5" />}
@@ -611,7 +611,7 @@ export const AgentSkillPanel: React.FC<Props> = ({ onToast }) => {
           </div>
           {loadingSkill ? (
             <div className="p-8 flex items-center justify-center gap-2 text-xs text-slate-400">
-              <div className="w-4 h-4 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+              <div className="w-4 h-4 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
               <span>正在生成最新设备拓扑与 SKILL.md...</span>
             </div>
           ) : skillError ? (

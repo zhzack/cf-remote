@@ -352,7 +352,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
           uploadFilesList(e.dataTransfer.files);
         }
       }}
-      className="fixed top-0 right-0 bottom-0 z-50 w-[420px] max-w-[95vw] flex flex-col border-l border-slate-700/80 bg-[#090d16]/98 backdrop-blur-xl shadow-2xl text-xs select-text"
+      className="fixed top-0 right-0 bottom-0 z-50 w-[420px] max-w-[95vw] flex flex-col border-l border-slate-700/80 bg-background/98 backdrop-blur-xl shadow-2xl text-xs select-text"
     >
       {/* Hidden multi-file input */}
       <input
@@ -370,21 +370,21 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
 
       {/* Drawer Drag-and-Drop Overlay */}
       {dragOver && (
-        <div className="pointer-events-none absolute inset-2 z-30 rounded-2xl border-2 border-dashed border-sky-400 bg-sky-950/85 backdrop-blur-sm flex flex-col items-center justify-center gap-2.5 px-6 text-center">
-          <div className="w-12 h-12 rounded-2xl bg-sky-500/20 border border-sky-400/40 flex items-center justify-center text-sky-300">
+        <div className="pointer-events-none absolute inset-2 z-30 rounded-2xl border-2 border-dashed border-foreground/50 bg-muted/60 backdrop-blur-sm flex flex-col items-center justify-center gap-2.5 px-6 text-center">
+          <div className="w-12 h-12 rounded-2xl bg-secondary border border-border flex items-center justify-center text-foreground/90">
             <Upload className="w-6 h-6" />
           </div>
           <div className="text-sm font-semibold text-white">松开即可上传到当前目录</div>
-          <div className="font-mono text-[11px] text-sky-300/90 break-all max-w-full">
+          <div className="font-mono text-[11px] text-foreground/90/90 break-all max-w-full">
             {isDrivesView ? '远端默认目录' : currentPath || '默认目录'}
           </div>
         </div>
       )}
 
       {/* Header */}
-      <div className="px-4 py-3 border-b border-slate-800 bg-[#0f1624] flex items-center justify-between gap-2 shrink-0">
+      <div className="px-4 py-3 border-b border-slate-800 bg-card flex items-center justify-between gap-2 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="w-7 h-7 rounded-lg bg-sky-500/15 border border-sky-500/35 flex items-center justify-center text-sky-400 shrink-0">
+          <div className="w-7 h-7 rounded-lg bg-secondary border border-border flex items-center justify-center text-foreground/90 shrink-0">
             <FolderOpen className="w-4 h-4" />
           </div>
           <div className="min-w-0">
@@ -413,7 +413,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
       </div>
 
       {/* Path Bar & Action Toolbar */}
-      <div className="px-3.5 py-2.5 border-b border-slate-800/90 bg-[#0c1220] space-y-2 shrink-0">
+      <div className="px-3.5 py-2.5 border-b border-slate-800/90 bg-card space-y-2 shrink-0">
         {/* Current Path Display */}
         <div className="flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/90 px-2.5 py-1.5">
           <span className="font-mono text-[11px] text-slate-200 truncate flex-1" title={currentPath || '/'}>
@@ -457,7 +457,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
             className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border border-slate-700/80 bg-slate-800/90 hover:bg-slate-700 disabled:opacity-40 text-slate-200 text-[11px] transition"
             title="刷新当前目录"
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-sky-400' : ''}`} />
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin text-foreground/90' : ''}`} />
             <span>刷新</span>
           </button>
 
@@ -467,7 +467,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
             onClick={() => setShowMkdir((v) => !v)}
             className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-lg border text-[11px] transition disabled:opacity-40 ${
               showMkdir
-                ? 'border-indigo-500/60 bg-indigo-600 text-white'
+                ? 'border-border bg-primary text-primary-foreground'
                 : 'border-slate-700/80 bg-slate-800/90 hover:bg-slate-700 text-slate-200'
             }`}
             title="在当前目录新建文件夹"
@@ -497,7 +497,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
             type="button"
             disabled={!filesReady}
             onClick={() => fileInputRef.current?.click()}
-            className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-[11px] font-medium transition"
+            className="ml-auto inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-[11px] font-medium transition"
             title="选择本地文件上传到当前目录（也支持直接拖拽进此窗口）"
           >
             <Upload className="w-3.5 h-3.5" />
@@ -520,12 +520,12 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
                 }
               }}
               placeholder="输入新文件夹名称..."
-              className="flex-1 rounded-lg border border-indigo-500/60 bg-slate-950 px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-indigo-400"
+              className="flex-1 rounded-lg border border-border bg-slate-950 px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-foreground/40"
             />
             <button
               type="submit"
               disabled={mkdirBusy || !mkdirName.trim()}
-              className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-[11px] font-medium shrink-0"
+              className="px-2.5 py-1.5 rounded-lg bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-[11px] font-medium shrink-0"
             >
               {mkdirBusy ? '创建中' : '创建'}
             </button>
@@ -550,7 +550,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             placeholder="过滤当前目录文件或文件夹..."
-            className="w-full rounded-lg border border-slate-800 bg-slate-950/80 pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-sky-500/70 focus:outline-none"
+            className="w-full rounded-lg border border-slate-800 bg-slate-950/80 pl-8 pr-7 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus:border-foreground/40/70 focus:outline-none"
           />
           {searchQuery && (
             <button
@@ -581,7 +581,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
       <div className="flex-1 min-h-0 overflow-y-auto px-2.5 py-2 space-y-0.5">
         {!filesReady ? (
           <div className="h-full flex flex-col items-center justify-center text-center px-6 gap-2.5 text-slate-400">
-            <div className="w-6 h-6 rounded-full border-2 border-sky-500 border-t-transparent animate-spin" />
+            <div className="w-6 h-6 rounded-full border-2 border-foreground border-t-transparent animate-spin" />
             <div className="text-xs text-slate-300">等待 P2P 文件通道就绪...</div>
             <div className="text-[11px] text-slate-500">
               如果长时间未就绪，请确保远端 Agent 已升级至支持文件传输的最新版本。
@@ -589,7 +589,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
           </div>
         ) : loading && !dirResult ? (
           <div className="h-40 flex items-center justify-center gap-2 text-slate-400">
-            <RefreshCw className="w-4 h-4 animate-spin text-sky-400" />
+            <RefreshCw className="w-4 h-4 animate-spin text-foreground/90" />
             <span>正在加载远端文件列表...</span>
           </div>
         ) : filteredEntries.length === 0 ? (
@@ -605,7 +605,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
             return (
               <div
                 key={entry.path || entry.name}
-                className="group flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-[#0f1624] border border-transparent hover:border-slate-800/90 transition"
+                className="group flex items-center gap-2.5 px-2.5 py-2 rounded-xl hover:bg-card border border-transparent hover:border-slate-800/90 transition"
               >
                 {/* Icon + Name + Meta */}
                 <button
@@ -622,7 +622,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
                       isDriveItem
                         ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
                         : entry.is_dir
-                        ? 'bg-sky-500/12 border-sky-500/25 text-sky-400'
+                        ? 'bg-secondary border-border text-foreground/90'
                         : 'bg-slate-800/80 border-slate-700/70 text-slate-300'
                     }`}
                   >
@@ -637,7 +637,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
                   <div className="min-w-0 flex-1">
                     <div
                       className={`text-xs truncate ${
-                        entry.is_dir ? 'text-slate-100 font-medium group-hover:text-sky-300' : 'text-slate-200'
+                        entry.is_dir ? 'text-slate-100 font-medium group-hover:text-foreground/90' : 'text-slate-200'
                       }`}
                       title={entry.name}
                     >
@@ -709,13 +709,13 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
 
       {/* Dropzone Hint Footer (when no active transfers) */}
       {transfers.length === 0 ? (
-        <div className="px-3.5 py-2.5 border-t border-slate-800/90 bg-[#0c1220] text-[11px] text-slate-500 flex items-center justify-between shrink-0">
+        <div className="px-3.5 py-2.5 border-t border-slate-800/90 bg-card text-[11px] text-slate-500 flex items-center justify-between shrink-0">
           <span>支持直接拖拽本地文件到此面板上传</span>
           <span className="font-mono text-slate-400">{filteredEntries.length} 项</span>
         </div>
       ) : (
         /* Bottom Active Transfers Panel */
-        <div className="border-t border-slate-800 bg-[#0f1624] px-3.5 py-2.5 space-y-2 max-h-48 overflow-y-auto shrink-0">
+        <div className="border-t border-slate-800 bg-card px-3.5 py-2.5 space-y-2 max-h-48 overflow-y-auto shrink-0">
           <div className="flex items-center justify-between text-[11px] text-slate-300 font-medium">
             <span>传输队列 ({transfers.length})</span>
             <button
@@ -742,7 +742,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 min-w-0">
                       {tr.direction === 'upload' ? (
-                        <ArrowUpFromLine className="w-3 h-3 text-sky-400 shrink-0" />
+                        <ArrowUpFromLine className="w-3 h-3 text-foreground/90 shrink-0" />
                       ) : (
                         <ArrowDownToLine className="w-3 h-3 text-emerald-400 shrink-0" />
                       )}
@@ -753,7 +753,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
                     <div className="flex items-center gap-1.5 shrink-0 font-mono text-[10px]">
                       {tr.status === 'active' && (
                         <>
-                          <span className="text-sky-300">{tr.speedMBps.toFixed(2)} MB/s</span>
+                          <span className="text-foreground/90">{tr.speedMBps.toFixed(2)} MB/s</span>
                           <span className="text-slate-400">{pct}%</span>
                         </>
                       )}
@@ -787,7 +787,7 @@ export const FileManagerDrawer: React.FC<FileManagerDrawerProps> = ({
                           : tr.status === 'done'
                           ? 'bg-emerald-500'
                           : tr.direction === 'upload'
-                          ? 'bg-sky-500'
+                          ? 'bg-primary'
                           : 'bg-emerald-400'
                       }`}
                     />

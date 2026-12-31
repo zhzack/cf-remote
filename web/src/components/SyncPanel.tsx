@@ -51,13 +51,13 @@ const STATUS_META: Record<
   },
   only_dst: {
     label: '仅目标存在',
-    badgeCls: 'bg-violet-500/15 text-violet-300 border-violet-500/35',
-    pillActiveCls: 'bg-violet-600 text-white border-violet-500',
+    badgeCls: 'bg-secondary text-foreground/90 border-border',
+    pillActiveCls: 'bg-primary text-primary-foreground border-foreground/50',
   },
   src_newer: {
     label: '源端较新',
-    badgeCls: 'bg-sky-500/15 text-sky-300 border-sky-500/35',
-    pillActiveCls: 'bg-sky-600 text-white border-sky-500',
+    badgeCls: 'bg-secondary text-foreground/90 border-border',
+    pillActiveCls: 'bg-primary text-primary-foreground border-foreground/50',
   },
   dst_newer: {
     label: '目标较新',
@@ -435,7 +435,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
         className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] border ${
           isLan
             ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-            : 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+            : 'border-border bg-secondary text-foreground/90'
         }`}
       >
         {isLan ? <Zap className="w-3 h-3" /> : <Wifi className="w-3 h-3" />}
@@ -450,7 +450,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-semibold text-white flex items-center gap-2">
-            <FolderSync className="w-4 h-4 text-sky-400" />
+            <FolderSync className="w-4 h-4 text-foreground/90" />
             跨设备文件夹对比 & 定时同步
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
@@ -462,7 +462,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
           <button
             onClick={() => setSubTab('diff')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
-              subTab === 'diff' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
+              subTab === 'diff' ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -471,7 +471,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
           <button
             onClick={() => setSubTab('jobs')}
             className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-medium transition ${
-              subTab === 'jobs' ? 'bg-sky-600 text-white' : 'text-slate-400 hover:text-slate-200'
+              subTab === 'jobs' ? 'bg-primary text-primary-foreground' : 'text-slate-400 hover:text-slate-200'
             }`}
           >
             <Clock className="w-3.5 h-3.5" />
@@ -483,17 +483,17 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
       {/* SUB-TAB 1: Instant Diff & Sync */}
       {subTab === 'diff' && (
         <div className="space-y-4">
-          <div className="rounded-2xl border border-slate-800 bg-[#0f1624] p-4 sm:p-5 space-y-4">
+          <div className="rounded-2xl border border-slate-800 bg-card p-4 sm:p-5 space-y-4">
             <div className="grid grid-cols-1 lg:grid-cols-[1fr_auto_1fr] gap-3 items-end">
               {/* Source */}
               <div className="space-y-2 rounded-xl border border-slate-800/90 bg-slate-900/50 p-3.5">
-                <div className="text-[11px] font-medium text-sky-400 uppercase tracking-wide">
+                <div className="text-[11px] font-medium text-foreground/90 uppercase tracking-wide">
                   源端 (Source)
                 </div>
                 <select
                   value={srcDeviceId}
                   onChange={(e) => setSrcDeviceId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-foreground/40 focus:outline-none"
                 >
                   <option value="">选择源设备...</option>
                   {devices.map((d) => (
@@ -507,7 +507,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                   value={srcPath}
                   onChange={(e) => setSrcPath(e.target.value)}
                   placeholder="例如：G:\code 或 ~/Desktop"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
                 />
                 <div className="flex flex-wrap gap-1">
                   {['~/Desktop', '~/Documents', 'G:\\code', '/home'].map((p) => (
@@ -537,13 +537,13 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
 
               {/* Target */}
               <div className="space-y-2 rounded-xl border border-slate-800/90 bg-slate-900/50 p-3.5">
-                <div className="text-[11px] font-medium text-indigo-400 uppercase tracking-wide">
+                <div className="text-[11px] font-medium text-foreground/90 uppercase tracking-wide">
                   目标端 (Target)
                 </div>
                 <select
                   value={dstDeviceId}
                   onChange={(e) => setDstDeviceId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-100 focus:border-foreground/40 focus:outline-none"
                 >
                   <option value="">选择目标设备...</option>
                   {devices.map((d) => (
@@ -557,7 +557,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                   value={dstPath}
                   onChange={(e) => setDstPath(e.target.value)}
                   placeholder="例如：~/Backup/code 或 /data/sync"
-                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                  className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs text-slate-100 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
                 />
                 <div className="flex flex-wrap gap-1">
                   {['~/Desktop', '~/Documents', 'D:\\sync', '/srv/sync'].map((p) => (
@@ -582,7 +582,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                     value={excludesRaw}
                     onChange={(e) => setExcludesRaw(e.target.value)}
                     placeholder="忽略规则（逗号分隔）：.git, node_modules, dist"
-                    className="w-full rounded-lg border border-slate-700/80 bg-slate-950/90 px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700/80 bg-slate-950/90 px-3 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
                   />
                 </div>
                 <label className="inline-flex items-center gap-1.5 text-xs text-slate-300 shrink-0 cursor-pointer">
@@ -627,7 +627,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                   type="button"
                   disabled={diffLoading}
                   onClick={handleRunDiff}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-xs font-semibold shadow-lg shadow-sky-900/30 transition"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground text-xs font-semibold shadow-lg shadow-sm transition"
                 >
                   {diffLoading ? (
                     <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -690,7 +690,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
 
           {/* Diff Results Table */}
           {diffResult && (
-            <div className="rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden">
+            <div className="rounded-2xl border border-slate-800 bg-card overflow-hidden">
               <div className="p-4 border-b border-slate-800 space-y-3">
                 <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-300">
@@ -703,20 +703,20 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                     <span className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
                       完全一致：<strong>{diffResult.same_count}</strong>
                     </span>
-                    <span className="px-2.5 py-1 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-300">
+                    <span className="px-2.5 py-1 rounded-lg bg-secondary border border-border text-foreground/90">
                       差异：<strong>{diffResult.items.length}</strong>
                     </span>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs text-slate-400">
-                      已选 <strong className="text-sky-300">{selectedRels.size}</strong> 项
+                      已选 <strong className="text-foreground/90">{selectedRels.size}</strong> 项
                     </span>
                     <button
                       type="button"
                       disabled={syncRunning || diffResult.items.length === 0}
                       onClick={() => handleRunInstantSync('src_to_dst')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-xs font-semibold transition"
                     >
                       {syncRunning ? (
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -729,7 +729,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                       type="button"
                       disabled={syncRunning || diffResult.items.length === 0}
                       onClick={() => handleRunInstantSync('two_way')}
-                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white text-xs font-semibold transition"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-primary hover:bg-primary disabled:opacity-40 text-primary-foreground text-xs font-semibold transition"
                     >
                       <ArrowLeftRight className="w-3.5 h-3.5" />
                       双向合并
@@ -771,7 +771,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                       value={pathKeyword}
                       onChange={(e) => setPathKeyword(e.target.value)}
                       placeholder="筛选路径关键字..."
-                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950 pl-8 pr-3 py-1 text-xs text-slate-100 placeholder-slate-500 focus:border-sky-500 focus:outline-none"
+                      className="w-full rounded-lg border border-slate-700/80 bg-slate-950 pl-8 pr-3 py-1 text-xs text-slate-100 placeholder-slate-500 focus:border-foreground/40 focus:outline-none"
                     />
                   </div>
                 </div>
@@ -909,7 +909,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                   setJobEnabled(true);
                   setShowJobForm((v) => !v);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold transition"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-semibold transition"
               >
                 <Plus className="w-3.5 h-3.5" />
                 新建同步任务
@@ -920,7 +920,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
           {showJobForm && (
             <form
               onSubmit={handleSaveJob}
-              className="rounded-2xl border border-sky-500/35 bg-[#0f1624] p-4 sm:p-5 space-y-3.5 text-xs"
+              className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-3.5 text-xs"
             >
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-white">
@@ -938,7 +938,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                     value={jobName}
                     onChange={(e) => setJobName(e.target.value)}
                     placeholder="如：工作区代码每小时同步到 NAS"
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-foreground/40 focus:outline-none"
                   />
                 </div>
                 <div>
@@ -946,7 +946,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                   <select
                     value={jobMode}
                     onChange={(e) => setJobMode(e.target.value as 'one_way' | 'two_way')}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-foreground/40 focus:outline-none"
                   >
                     <option value="one_way">单向镜像 (源 → 目标)</option>
                     <option value="two_way">双向合并 (保留较新版本)</option>
@@ -957,7 +957,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                   <select
                     value={jobSchedule}
                     onChange={(e) => setJobSchedule(e.target.value as SyncJob['schedule'])}
-                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-sky-500 focus:outline-none"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 focus:border-foreground/40 focus:outline-none"
                   >
                     {(Object.keys(SCHEDULE_LABELS) as SyncJob['schedule'][]).map((k) => (
                       <option key={k} value={k}>
@@ -970,7 +970,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="space-y-2 rounded-xl bg-slate-900/60 border border-slate-800 p-3">
-                  <div className="text-[11px] text-sky-400 font-medium">源设备 & 路径</div>
+                  <div className="text-[11px] text-foreground/90 font-medium">源设备 & 路径</div>
                   <select
                     value={jobSrcDev}
                     onChange={(e) => setJobSrcDev(e.target.value)}
@@ -992,7 +992,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                   />
                 </div>
                 <div className="space-y-2 rounded-xl bg-slate-900/60 border border-slate-800 p-3">
-                  <div className="text-[11px] text-indigo-400 font-medium">目标设备 & 路径</div>
+                  <div className="text-[11px] text-foreground/90 font-medium">目标设备 & 路径</div>
                   <select
                     value={jobDstDev}
                     onChange={(e) => setJobDstDev(e.target.value)}
@@ -1061,7 +1061,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                 <button
                   type="submit"
                   disabled={savingJob}
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-semibold"
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground font-semibold"
                 >
                   <Save className="w-3.5 h-3.5" />
                   {editingJobId ? '保存修改' : '创建任务'}
@@ -1085,29 +1085,29 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                     key={job.id}
                     className={`rounded-2xl border p-4 space-y-3 transition ${
                       job.enabled
-                        ? 'border-slate-700/80 bg-[#111929]/90'
-                        : 'border-slate-800 bg-[#0c1220]/70 opacity-75'
+                        ? 'border-slate-700/80 bg-secondary/90'
+                        : 'border-slate-800 bg-card/70 opacity-75'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <h3 className="font-semibold text-sm text-white truncate">{job.name}</h3>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] border border-sky-500/35 bg-sky-500/15 text-sky-300">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] border border-border bg-secondary text-foreground/90">
                             {SCHEDULE_LABELS[job.schedule] || job.schedule}
                           </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] border border-indigo-500/35 bg-indigo-500/15 text-indigo-300">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] border border-border bg-secondary text-foreground/90">
                             {job.mode === 'two_way' ? '双向合并' : '单向同步'}
                           </span>
                         </div>
                         <div className="mt-2 text-[11px] font-mono text-slate-300 space-y-1">
                           <div className="truncate">
-                            <span className="text-sky-400">{sDev?.name || job.src_device_name || job.src_device_id}</span>
+                            <span className="text-foreground/90">{sDev?.name || job.src_device_name || job.src_device_id}</span>
                             <span className="text-slate-500"> : </span>
                             <span>{job.src_path}</span>
                           </div>
                           <div className="truncate">
-                            <span className="text-indigo-400">{dDev?.name || job.dst_device_name || job.dst_device_id}</span>
+                            <span className="text-foreground/90">{dDev?.name || job.dst_device_name || job.dst_device_id}</span>
                             <span className="text-slate-500"> : </span>
                             <span>{job.dst_path}</span>
                           </div>
@@ -1134,7 +1134,7 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
                         <button
                           disabled={runningJobId === job.id}
                           onClick={() => handleRunJobNow(job)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white font-medium transition"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-primary hover:bg-primary disabled:opacity-50 text-primary-foreground font-medium transition"
                         >
                           {runningJobId === job.id ? (
                             <RefreshCw className="w-3 h-3 animate-spin" />
@@ -1166,10 +1166,10 @@ export const SyncPanel: React.FC<Props> = ({ devices, onToast }) => {
           )}
 
           {/* Execution history */}
-          <div className="rounded-2xl border border-slate-800 bg-[#0f1624] overflow-hidden">
+          <div className="rounded-2xl border border-slate-800 bg-card overflow-hidden">
             <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between text-xs font-medium text-slate-200">
               <span className="inline-flex items-center gap-1.5">
-                <History className="w-3.5 h-3.5 text-sky-400" />
+                <History className="w-3.5 h-3.5 text-foreground/90" />
                 同步执行历史记录 ({runs.length})
               </span>
             </div>
